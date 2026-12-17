@@ -1,36 +1,40 @@
-# BoltBot — правила для Claude Code
+# vision-android-agent: rules for Claude Code
 
-Бот управляет нативным Android-приложением только по скриншотам: Claude видит экран и вызывает инструменты, Python-оркестратор выполняет действия через ADB. Подробности: [docs/epic-1-vision-zero-trust.md](docs/epic-1-vision-zero-trust.md).
+The agent operates a native Android app from screenshots only: Claude sees the screen and calls tools, a Python orchestrator performs the actions through ADB. Details: [docs/architecture.md](docs/architecture.md).
 
-## Архитектура
+## Architecture
 
-- **Стек:** Python 3.10+, `asyncio`, ADB через `asyncio.create_subprocess_exec`, Anthropic SDK (`AsyncAnthropic`), Pillow.
-- **Запрещено:** Appium, UIAutomator, Selenium. С устройством работаем только через ADB CLI: `adb shell ...`, `adb exec-out screencap -p`, `adb get-state`.
-- **Vision-first:** навигация только по скриншотам (PNG → Base64 → Claude Vision). Никаких XML-дампов и `uiautomator dump`. Исключение: `dumpsys window` используется только в барьере безопасности (проверка пакета в фокусе), не для навигации.
-- **Модули (зависимости в одну сторону):**
-  - [adb_engine.py](adb_engine.py) — ADB и подготовка скриншота, без логики агента;
-  - [vision_agent.py](vision_agent.py) — клиент Claude, `SYSTEM_PROMPT`, `TOOLS`, история диалога;
-  - [main.py](main.py) — оркестратор и `SecretGuard`;
-  - [config.py](config.py) — `.env`, валидация, таблица `SECRET_PLACEHOLDERS`.
+- **Stack:** Python 3.11+, `asyncio`, ADB through `asyncio.create_subprocess_exec`, Anthropic SDK (`AsyncAnthropic`), Pillow.
+- **Forbidden:** Appium, UIAutomator, Selenium. The device is reached only through the ADB CLI: `adb shell ...`, `adb exec-out screencap -p`, `adb get-state`.
+- **Vision first:** navigation by screenshots only (PNG → base64 → Claude vision). No XML dumps, no `uiautomator dump`. One exception: `dumpsys window`, used only by the security barrier (which package has the focus), never for navigation.
+- **Modules** (in `src/vision_android_agent/`, dependencies point one way):
+  - `screen.py`: screenshot downscaling and coordinate mapping;
+  - `adb.py`: ADB commands, no agent logic;
+  - `agent.py`: Claude client, `SYSTEM_PROMPT`, `TOOLS`, conversation history;
+  - `guard.py`: `SecretGuard`;
+  - `orchestrator.py`: the loop and the tool dispatch;
+  - `config.py`: environment variables, validation, `SECRET_PLACEHOLDERS`;
+  - `cli.py`: entry point and exit codes.
 
-## Zero-Trust (критично)
+## Zero trust (critical)
 
-1. **Секреты** не хардкодятся. API-ключ берёт SDK из `ANTHROPIC_API_KEY`; логин/пароль — из `APP_LOGIN` / `APP_PASSWORD`. `Settings` секреты не хранит: значение читается через `os.getenv()` только в момент ввода.
-2. **Плейсхолдеры:** системный промпт велит модели передавать в `type_text` ровно `$SECRET_LOGIN` / `$SECRET_PASSWORD`. Новый секрет = строка в `SECRET_PLACEHOLDERS` + строка в блоке `<credentials>` промпта.
-3. **Перехват:** `SecretGuard.resolve()` подменяет плейсхолдер на значение из `os.getenv()` перед `input text` и:
-   - принимает плейсхолдер только как весь аргумент целиком;
-   - вводит секрет, только если в фокусе `APP_PACKAGE`;
-   - отклоняет текст, содержащий реальное значение секрета (признак утечки в контекст модели).
-4. **Передача в ADB:** секрет уходит в device shell через **stdin**, а не аргументом, чтобы его не было в командной строке процесса `adb` на хосте.
-5. **Логирование:** нельзя выводить в `print()`/логи команды и значения с секретами. Для секретов `stderr` ADB заменяется на `<redacted>`; сообщения об ошибках экранирования не цитируют текст. Модели в `tool_result` возвращается только плейсхолдер. Логгеры `httpx` / `httpcore` / `anthropic` держим на `WARNING` (иначе в лог попадут тела запросов со скриншотами).
+1. **Secrets** are never hard-coded. The SDK reads `ANTHROPIC_API_KEY` or an `ant auth login` profile; the login and password come from `APP_LOGIN` / `APP_PASSWORD`. `Settings` holds no secrets: a value is read with `os.getenv()` only at the moment of typing.
+2. **Placeholders:** the system prompt tells the model to pass exactly `$SECRET_LOGIN` / `$SECRET_PASSWORD` to `type_text`. A new secret = one line in `SECRET_PLACEHOLDERS` + one line in the `<credentials>` block of the prompt.
+3. **Interception:** `SecretGuard.resolve()` swaps the placeholder for the value right before `input text` and:
+   - accepts a placeholder only as the whole argument;
+   - types a secret only while `APP_PACKAGE` has the focus;
+   - refuses text that contains a real secret value (a sign of a leak into the model's context).
+4. **To ADB:** a secret goes to the device shell through **stdin**, not as an argument, so it never shows in the host's process list.
+5. **Logging:** never print or log commands or values that hold secrets. Tool calls are logged through `SecretGuard.redact()`; for secrets, ADB's stderr becomes `<redacted>`; escaping errors never quote the text. The model gets only the placeholder back in its `tool_result`. Keep the `httpx` / `httpx2` / `httpcore` / `anthropic` loggers at `WARNING`, or request bodies with screenshots end up in the log.
 
-## Стиль и ревью
+## Style and review
 
-- I/O рабочего цикла (ADB, сеть) асинхронный. Subprocess — только `asyncio.create_subprocess_exec` со списком аргументов; `create_subprocess_shell` не использовать (shell-инъекции, секрет в командной строке). CPU-работу (Pillow) выносить в `asyncio.to_thread`.
-- Ошибки ADB: у каждой команды таймаут `ADB_TIMEOUT_SEC` (по таймауту процесс убивается), ненулевой код → `AdbError`. Скрипт падает с понятным логом и кодом выхода, а не зависает.
-- Коды выхода: `0` успех, `1` задача не выполнена, `2` конфигурация, `3` ADB, `4` Anthropic API.
-- Ошибки отдельных действий не прерывают цикл: они возвращаются модели как `tool_result` с `is_error: true`.
-- История диалога только дописывается (append-only): не удалять и не менять старые сообщения (prompt cache и thinking-блоки).
-- Скриншот уменьшаем сами (`SCREENSHOT_MAX_EDGE`) и пересчитываем координаты через `ScreenFrame.to_device()`.
-- `input text` поддерживает только печатный ASCII.
-- Переменные модели используют префикс `BOT_` (`BOT_MODEL`, `BOT_EFFORT`, …), не `CLAUDE_*`: их выставляет сам Claude Code.
+- Loop I/O (ADB, network) is async. Subprocesses only through `asyncio.create_subprocess_exec` with an argument list; never `create_subprocess_shell` (shell injection, secret on the command line). CPU work (Pillow) goes to `asyncio.to_thread`.
+- ADB errors: every command has the `ADB_TIMEOUT_SEC` timeout (the process is killed when it expires), a non-zero exit raises `AdbError`. The program fails with a clear log line and exit code, never hangs.
+- Exit codes: `0` success, `1` task not completed, `2` configuration, `3` ADB, `4` Anthropic API.
+- A failed action does not stop the loop: it goes back to the model as a `tool_result` with `is_error: true`.
+- The conversation history is append-only: never remove or change earlier messages (prompt cache and thinking blocks).
+- Screenshots are downscaled on our side (`SCREENSHOT_MAX_EDGE`) and coordinates are mapped back through `ScreenFrame.to_device()`.
+- `input text` supports printable ASCII only.
+- Model variables use the `BOT_` prefix (`BOT_MODEL`, `BOT_EFFORT`, ...), not `CLAUDE_*`: Claude Code sets those itself.
+- Tests: `pytest` with the fakes in `tests/helpers.py`; no test may need a device, a network or an API key.
