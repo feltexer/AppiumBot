@@ -31,8 +31,10 @@ class ScreenFrame:
             raise ValueError(
                 f"coordinates ({x}, {y}) are outside the {self.width}x{self.height} screenshot"
             )
-        dx = min(round(x * self.device_width / self.width), self.device_width - 1)
-        dy = min(round(y * self.device_height / self.height), self.device_height - 1)
+        # Each image pixel covers a block of device pixels: tap the centre of that block, so the
+        # edges of the screenshot reach the edges of the screen.
+        dx = min(int((x + 0.5) * self.device_width / self.width), self.device_width - 1)
+        dy = min(int((y + 0.5) * self.device_height / self.height), self.device_height - 1)
         return dx, dy
 
 

@@ -156,7 +156,7 @@ async def test_swipe_maps_both_points_and_uses_the_configured_duration(
         call("finish_task"),
     )
 
-    assert device.calls == [("swipe", 539, 1837, 539, 612, 450)]
+    assert device.calls == [("swipe", 540, 1837, 540, 613, 450)]
 
 
 async def test_clear_field_moves_to_the_end_and_deletes(
