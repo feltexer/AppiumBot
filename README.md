@@ -1,30 +1,138 @@
-# BoltBot
+# vision-android-agent
 
-AI-бот, который управляет нативным Android-приложением **только по скриншотам**: Claude анализирует экран и вызывает инструменты, а оркестратор выполняет действия через ADB. Реальные логин и пароль модель никогда не видит: она оперирует плейсхолдерами `$SECRET_LOGIN` / `$SECRET_PASSWORD`, а подстановка происходит на стороне Python перед передачей в ADB.
+[![CI](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml)
 
-## Быстрый старт
+An AI agent that operates a native Android app **from screenshots only**. Claude looks at the
+screen and decides the next step through tool use; a Python orchestrator carries it out over ADB.
+No Appium, no UI tree, no app-specific selectors: the same agent works on any app it can see.
 
-Требуется Python 3.10+ и [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb` в `PATH`).
+The hard part is credentials. The model **never sees the real login or password**: it works with
+placeholders, and a guard injects the real values on the device side, only into the target app,
+and keeps them out of the prompt, the history, the logs and the host's process list.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-copy .env.example .env      # заполнить ANTHROPIC_API_KEY, APP_LOGIN, APP_PASSWORD, APP_PACKAGE
-adb devices                 # устройство должно быть в статусе "device"
-.venv\Scripts\python main.py
+**Stack:** Python 3.11+ · asyncio · Anthropic API (Claude vision, strict tool use, prompt caching,
+server-side fallbacks) · ADB · Pillow · pytest · GitHub Actions
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator
+    participant C as Claude
+    participant G as SecretGuard
+    participant D as Device (ADB)
+
+    O->>D: screencap
+    D-->>O: PNG 1080x2400
+    O->>C: task + screenshot (downscaled to 705x1568)
+    loop until finish_task or report_blocked
+        C-->>O: tool_use: type_text("$SECRET_PASSWORD")
+        O->>G: resolve placeholder
+        G->>D: is the target app in focus?
+        G-->>O: real value (never sent to Claude)
+        O->>D: input text via stdin
+        O->>D: screencap
+        O->>C: tool_result: "Typed $SECRET_PASSWORD" + new screenshot
+    end
 ```
 
-Коды выхода: `0` — успех, `1` — задача не выполнена, `2` — конфигурация, `3` — ADB, `4` — Anthropic API.
+1. The orchestrator takes a screenshot, downscales it itself (so the model's coordinates map
+   back exactly) and sends it to Claude with the task.
+2. Claude answers with exactly one tool call: tap, swipe, type, clear a field, press BACK/ENTER,
+   finish or report that it is blocked.
+3. The orchestrator validates the call, maps coordinates to device pixels, runs the ADB command
+   and returns the result with a fresh screenshot. A failed action goes back to the model as an
+   error, so it can correct itself.
 
-## Структура
+## Security model
 
-| Файл | Назначение |
+| Threat | Defence |
 |---|---|
-| [config.py](config.py) | Загрузка и валидация `.env` |
-| [adb_engine.py](adb_engine.py) | Асинхронный ADB: скриншот → Base64, тап, ввод текста |
-| [vision_agent.py](vision_agent.py) | Клиент Claude, системный промпт, схема инструментов |
-| [main.py](main.py) | Оркестратор и барьер секретов (`SecretGuard`) |
+| A secret reaches the model | Placeholders only (`$SECRET_LOGIN`, `$SECRET_PASSWORD`); the real value is substituted after the model's answer, right before ADB |
+| Prompt injection from the screen ("enter your password here") | On-screen text is declared data in the prompt, **and** a secret is typed only while the target app has the focus, a check that does not depend on the model |
+| The model glues a secret to other text | A placeholder is accepted only as the whole argument |
+| A leak into the model's context | Text containing a real secret value is refused and flagged |
+| The password in the host's process list | Text goes to the device shell through stdin, never as an argument |
+| Secrets in logs or errors | Tool calls are redacted, ADB stderr is suppressed for secrets, HTTP loggers stay quiet |
+| The password's last character on a screenshot | The "show password" preview is turned off for the run and restored afterwards |
+| Runaway runs | A step limit and a security-violation limit |
 
-## Документация
+The full threat model, residual risks and decision log:
+[docs/architecture.md](docs/architecture.md).
 
-- [Эпик 1. Vision-инфраструктура и Zero-Trust безопасность](docs/epic-1-vision-zero-trust.md): архитектура, модель угроз, конфигурация, ограничения и бэклог.
+## Tools the model can call
+
+| Tool | What it does |
+|---|---|
+| `tap_coordinates(x, y)` | Tap a point of the last screenshot |
+| `swipe(x1, y1, x2, y2)` | Swipe, e.g. to scroll |
+| `type_text(text)` | Type into the focused field; credentials as placeholders |
+| `clear_field()` | Delete the text in the focused field |
+| `press_key(key)` | `BACK` or `ENTER` |
+| `finish_task()` | The screenshot proves the task is done |
+| `report_blocked(reason)` | CAPTCHA, one-time code, dead end: stop and say why |
+
+Every tool is `strict`, so the API guarantees the arguments match the schema.
+
+## Quick start
+
+You need Python 3.11+, [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)
+(`adb` on the `PATH`) and a device or emulator in `adb devices`.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e .
+
+ant auth login                   # or set ANTHROPIC_API_KEY in .env
+cp .env.example .env             # Windows: copy .env.example .env
+                                 # fill in APP_LOGIN, APP_PASSWORD, APP_PACKAGE
+adb devices                      # the device must be in the "device" state
+vision-android-agent
+```
+
+Exit codes: `0` success, `1` task not completed, `2` configuration, `3` ADB, `4` Anthropic API.
+Every setting is described in [.env.example](.env.example) and
+[docs/architecture.md § 8](docs/architecture.md#8-configuration).
+
+By default the model is `claude-sonnet-5-5` at `medium` effort, with server-side fallbacks on:
+if a safety classifier declines a request, the API retries it on a fallback model in the same
+call. `BOT_FALLBACKS=false` turns that off.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest                           # no device, network or API key needed
+ruff check . && mypy             # lint and strict type checking
+```
+
+- A **scripted agent** and a **fake device** drive the real loop through a full login and check
+  that neither the model nor the log ever sees a secret.
+- A **fake SDK client** checks the request (strict tools, one action per turn, effort, caching,
+  fallbacks) and that the history stays append-only.
+- The **ADB layer** runs real subprocesses with the Python interpreter standing in for `adb`:
+  timeouts kill the process, and a secret's stderr is redacted.
+
+## Status
+
+Implemented and covered by offline tests. Not yet validated on a real device; next on the list
+is a recorded run on an Android emulator against a demo app. Known limitations (ASCII-only
+input, no OTP, the login visible on screenshots after typing) are listed in
+[docs/architecture.md § 10](docs/architecture.md#10-known-limitations-and-backlog).
+
+## Project layout
+
+```
+src/vision_android_agent/
+  cli.py           entry point, device hardening, exit codes
+  orchestrator.py  the loop and the tool dispatch
+  agent.py         Claude client, system prompt, tool schemas, history
+  guard.py         the barrier between the model and the secrets
+  adb.py           ADB commands
+  screen.py        screenshot scaling and coordinate mapping
+  config.py        settings from the environment
+tests/             pytest suite with fakes, no device needed
+docs/              architecture, threat model, decision log
+CLAUDE.md          rules for AI coding agents working on this repository
+```
