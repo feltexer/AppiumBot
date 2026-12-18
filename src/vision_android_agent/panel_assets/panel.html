@@ -14,14 +14,16 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <h1>Vizz</h1>
-        <span class="version" id="version"></span>
+        <span class="version mono" id="version"></span>
       </div>
       <nav class="workspace-nav" aria-label="Jump to panel section">
         <a href="#setup">Setup</a>
         <a href="#monitor">Screen</a>
         <a href="#activity">Activity</a>
       </nav>
-      <span class="pill" id="status-pill" data-status="idle" role="status">Idle</span>
+      <span class="pill" id="status-pill" data-status="idle" role="status">
+        <span id="status-label">Idle</span><span class="status-count mono" id="status-count"></span>
+      </span>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme">
         <span class="theme-icon" aria-hidden="true"></span>
       </button>
@@ -45,12 +47,16 @@
         <form class="setup-form" id="settings-form" autocomplete="off">
           <div class="setup-fields" id="settings"></div>
           <div class="setup-footer">
-            <div class="actions"><button id="apply-settings" type="button">Apply</button></div>
+            <div class="apply-row">
+              <button class="quiet" id="apply-settings" type="button" aria-describedby="apply-hint" disabled>Apply</button>
+              <span class="hint" id="apply-hint">Apply for this session</span>
+            </div>
             <span class="msg" id="settings-msg" role="status"></span>
             <details class="env-location">
               <summary>Settings file <span class="disclosure-icon" aria-hidden="true"></span></summary>
               <code class="env-file mono" id="env-file"></code>
-              <button class="small" id="save-settings" type="button">Save to .env</button>
+              <p class="field-help" id="save-hint">Writes run settings to disk.</p>
+              <button class="quiet small" id="save-settings" type="button" aria-describedby="save-hint">Save to .env</button>
             </details>
           </div>
         </form>
@@ -77,9 +83,20 @@
         <div class="pane-head monitor-head">
           <h2 id="screen-heading">Device screen</h2>
           <div class="screen-tools">
-            <span class="screen-size mono" id="screen-size"></span>
             <button class="demo-button" id="demo-button" type="button" disabled>Try demo</button>
-            <button class="screen-expand hidden" id="expand-screen" type="button" aria-haspopup="dialog">Expand</button>
+            <button class="quiet screen-expand hidden" id="expand-screen" type="button" aria-haspopup="dialog">Expand</button>
+          </div>
+          <div class="coordinate-tools hidden" id="coordinate-tools">
+            <label class="coordinate-space">
+              Coordinates
+              <select id="coordinate-space">
+                <option value="device">Device</option>
+                <option value="model" selected>Model</option>
+              </select>
+            </label>
+            <span class="screen-size mono" id="screen-size"></span>
+            <button class="quiet small" id="inspect-coordinates" type="button" aria-pressed="false" aria-controls="coordinate-readout">Show coordinates</button>
+            <p class="coordinate-readout mono hidden" id="coordinate-readout" role="status"></p>
           </div>
         </div>
         <p class="demo-context hidden" id="demo-context">Scripted replay · Sign in and add a red backpack to the cart</p>
@@ -91,18 +108,13 @@
           </div>
           <p class="screen-empty-title hidden" id="step-screen-empty">No screenshot for this step</p>
         </div>
-        <div class="now">
-          <div class="now-context">
-            <p class="now-label" id="now-label">Current step</p>
-            <button class="back-to-latest hidden" id="back-to-latest" type="button">Back to latest</button>
-          </div>
-          <div class="now-copy" role="status" aria-atomic="true">
-            <div class="now-step" id="now-step">No actions yet</div>
-            <div class="now-action mono" id="now-action"></div>
-            <div class="now-note" id="now-note"></div>
-          </div>
-          <p class="run-report" id="run-report" role="status"></p>
+        <div class="step-navigation" role="group" aria-label="Screenshot navigation">
+          <button class="quiet small" id="previous-step" type="button" disabled>Prev</button>
+          <span class="step-position mono" id="step-position" role="status">No steps yet</span>
+          <button class="quiet small" id="next-step" type="button" disabled>Next</button>
+          <button class="quiet small" id="back-to-live" type="button" disabled>Back to live</button>
         </div>
+        <p class="run-report" id="run-report" role="status"></p>
       </section>
 
       <section class="pane activity-pane" id="activity" aria-labelledby="activity-heading" tabindex="-1">

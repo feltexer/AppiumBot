@@ -8,9 +8,9 @@ Navigation uses screenshots and coordinates without Appium, UI trees or app-spec
 
 ![Vizz signs in, finds the red backpack and verifies it in the Android cart](docs/vizz-demo.gif)
 
-**Recorded on Android 16.** Vizz used ADB to sign in with a test account, find the red Sauce Labs
-Backpack, and verify one item in **My Cart**. The 12.4-second preview condenses the scripted run
-packaged with the panel.
+**Recorded on Android 16.** The 14-second preview shows the bundled replay in Vizz's dark theme.
+The recorded run used ADB to sign in with a test account, find the red Sauce Labs Backpack, and
+verify one item in **My Cart**.
 
 [Watch the MP4](docs/vizz-demo.mp4?raw=true) · [Sauce Labs My Demo App](https://github.com/saucelabs/my-demo-app-android)
 
