@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Watch Vizz operate an Android app from screenshots.">
+  <title>Vizz · Android automation demo</title>
+  <link rel="stylesheet" href="./assets/panel.css">
+  <link rel="stylesheet" href="./demo.css">
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Vizz demo">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Vizz</span>
+      </a>
+      <a class="local-link" href="https://github.com/feltexer/vizz-agent#run-a-search-with-claude">Run locally</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div class="demo-intro">
+      <h1>Android automation from screenshots</h1>
+      <p>Watch Vizz sign in to a demo app and add a red backpack to the cart.</p>
+    </div>
+
+    <div class="demo-workspace">
+      <section class="pane monitor-pane" aria-labelledby="screen-heading">
+        <div class="pane-head">
+          <h2 id="screen-heading">Device screen</h2>
+          <button class="primary" id="playback" type="button" disabled>Play demo</button>
+        </div>
+        <div class="screen" id="screen">
+          <div class="screen-empty" id="screen-empty">
+            <p class="screen-empty-title" id="load-status" role="status">Loading recording…</p>
+            <noscript>Enable JavaScript to play the recording.</noscript>
+          </div>
+        </div>
+        <div class="step-navigation" role="group" aria-label="Screenshot navigation">
+          <button class="quiet" id="previous-step" type="button" disabled>Previous</button>
+          <span class="step-position mono" id="step-position" role="status"></span>
+          <button class="quiet" id="next-step" type="button" disabled>Next</button>
+        </div>
+        <p class="run-report" id="playback-status" role="status"></p>
+      </section>
+
+      <section class="pane activity-pane" aria-labelledby="steps-heading">
+        <div class="pane-head">
+          <h2 id="steps-heading">Recorded steps</h2>
+          <span class="hint" id="recording-duration"></span>
+        </div>
+        <div class="activity-content" id="timeline">
+          <ol class="steps" id="steps"></ol>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

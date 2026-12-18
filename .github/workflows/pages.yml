@@ -1,0 +1,49 @@
+name: Publish demo to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - pages/**
+      - src/vision_android_agent/panel_assets/demo.json
+      - src/vision_android_agent/panel_assets/demo-*.png
+      - src/vision_android_agent/panel_assets/panel.css
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble demo site
+        run: |
+          mkdir -p _site/assets
+          cp pages/index.html pages/demo.css pages/demo.js _site/
+          cp src/vision_android_agent/panel_assets/{panel.css,demo.json,demo-*.png} _site/assets/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
