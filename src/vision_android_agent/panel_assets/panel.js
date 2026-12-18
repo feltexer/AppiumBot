@@ -12,6 +12,42 @@ const SKILL_LABELS = {
   search: "Search in app",
 };
 
+const themeRoot = document.documentElement;
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+const themeKey = "vizz-theme";
+
+// Read the saved choice before the stylesheet and first paint.
+try {
+  const savedTheme = localStorage.getItem(themeKey);
+  if (savedTheme === "light" || savedTheme === "dark") themeRoot.dataset.theme = savedTheme;
+} catch {
+  // The system theme still works when browser storage is unavailable.
+}
+
+function bindThemeToggle() {
+  const button = $("theme-toggle");
+  function updateButton() {
+    const active = themeRoot.dataset.theme ?? (systemTheme.matches ? "dark" : "light");
+    const next = active === "dark" ? "light" : "dark";
+    const label = `Switch to ${next} theme`;
+    button.dataset.nextTheme = next;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  button.addEventListener("click", () => {
+    const theme = button.dataset.nextTheme;
+    themeRoot.dataset.theme = theme;
+    try {
+      localStorage.setItem(themeKey, theme);
+    } catch {
+      // The choice still applies on this page.
+    }
+    updateButton();
+  });
+  systemTheme.addEventListener("change", updateButton);
+  updateButton();
+}
+
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -82,12 +118,13 @@ function renderSecrets(state) {
   const box = $("secrets");
   box.replaceChildren();
   for (const secret of state.secrets) {
+    const id = `secret-${secret.name}`;
     const input = el("input", {
       type: "password",
-      id: `secret-${secret.name}`,
+      id,
       autocomplete: "new-password",
       spellcheck: false,
-      placeholder: secret.set ? "Paste to replace" : "Paste to set",
+      "aria-describedby": `${id}-status ${id}-help`,
       dataset: { name: secret.name },
     });
     const show = el("button", {
@@ -111,9 +148,9 @@ function renderSecrets(state) {
     box.append(el("div", { class: "secret" },
       el("div", { class: "secret-head" },
         el("label", { htmlFor: input.id, title: secret.name, textContent: secret.label }),
-        el("span", { class: `badge ${secret.set ? "set" : "unset"}`, textContent: secretBadge(secret) })),
+        el("span", { id: `${id}-status`, class: secret.set ? "badge set" : "badge", textContent: secretBadge(secret) })),
       el("div", { class: "secret-row" }, input, show, forget),
-      el("div", { class: "field-help", textContent: secret.help })));
+      el("div", { id: `${id}-help`, class: "field-help", textContent: secret.help })));
   }
 
   const keyring = state.keyring;
@@ -184,26 +221,31 @@ function renderSettings(state) {
   }
   const skill = $("field-TASK_SKILL");
   const task = $("field-TASK_GOAL");
-  const taskPlaceholders = {
-    login: "Optional. Describe the screen that confirms sign-in.",
-    "open-screen": "Name the screen to open, e.g. Settings > Notifications.",
-    search: "Enter the search query and any result you expect to see.",
+  const hints = {
+    custom: "Leave blank to sign in with the supplied credentials.",
+    login: "Optionally describe the screen that confirms sign-in.",
+    "open-screen": "Name the screen to open, for example Notifications.",
+    search: "Enter the search query and any result you expect.",
   };
-  const updateTaskPlaceholder = () => {
+  const updateTaskHint = () => {
     const required = skill.value === "open-screen" || skill.value === "search";
-    task.placeholder = taskPlaceholders[skill.value] || task.dataset.default;
+    $("field-TASK_GOAL-help").textContent = hints[skill.value] || hints.custom;
     task.setAttribute("aria-required", String(required));
     $("goal-required").classList.toggle("hidden", !required);
   };
-  skill.addEventListener("change", updateTaskPlaceholder);
-  updateTaskPlaceholder();
+  skill.addEventListener("change", updateTaskHint);
+  updateTaskHint();
   $("env-file").textContent = state.env_file;
   loadDevices();
 }
 
 function renderField(field) {
   const id = `field-${field.name}`;
-  const help = field.help ? el("div", { id: `${id}-help`, class: "field-help", textContent: field.help }) : null;
+  const showDefault = ["number", "text"].includes(field.kind) && !field.value && field.default;
+  const hint = field.help || (showDefault ? `Default is ${field.default}.` : "");
+  const help = hint || field.name === "TASK_GOAL"
+    ? el("div", { id: `${id}-help`, class: "field-help", textContent: hint })
+    : null;
   const data = { name: field.name, kind: field.kind, original: field.value, default: field.default };
   let control;
   let wrapper = null;
@@ -215,10 +257,10 @@ function renderField(field) {
       break;
     }
     case "textarea":
-      control = el("textarea", { id, rows: 3, value: field.value, placeholder: field.default, dataset: data });
+      control = el("textarea", { id, rows: 2, value: field.value, dataset: data });
       break;
     case "number":
-      control = el("input", { id, type: "text", inputMode: "decimal", value: field.value, placeholder: field.default, dataset: data });
+      control = el("input", { id, type: "text", inputMode: "decimal", value: field.value, dataset: data });
       break;
     case "select": {
       control = el("select", { id, dataset: data });
@@ -247,7 +289,7 @@ function renderField(field) {
       break;
     }
     default:
-      control = el("input", { id, type: "text", value: field.value, placeholder: field.default, spellcheck: false, dataset: data });
+      control = el("input", { id, type: "text", value: field.value, spellcheck: false, dataset: data });
   }
   if (help) control.setAttribute("aria-describedby", help.id);
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
@@ -337,7 +379,7 @@ async function startRun() {
   }
   try {
     await api("/api/run", {});
-    if (window.matchMedia("(max-width: 720px)").matches) {
+    if (window.matchMedia("(max-width: 760px)").matches) {
       const monitor = $("monitor");
       monitor.focus({ preventScroll: true });
       monitor.scrollIntoView({ block: "start" });
@@ -610,6 +652,7 @@ function bindTabs(group) {
 }
 
 function init() {
+  bindThemeToggle();
   $("save-secrets").addEventListener("click", saveSecrets);
   $("apply-settings").addEventListener("click", () => applySettings(false));
   $("save-settings").addEventListener("click", () => applySettings(true));
@@ -646,4 +689,4 @@ function init() {
     });
 }
 
-init();
+document.addEventListener("DOMContentLoaded", init);

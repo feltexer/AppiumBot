@@ -65,5 +65,5 @@ The CLI and panel both select a workflow through `TASK_SKILL`, which `Settings.f
 - `input text` supports printable ASCII only.
 - Model variables use the `BOT_` prefix (`BOT_MODEL`, `BOT_EFFORT`, ...), not `CLAUDE_*`: Claude Code sets those itself.
 - Tests: `pytest` with the fakes in `tests/helpers.py`; no test may need a device, a network or an API key. Panel tests use Starlette's `TestClient` and an in-memory keyring: never the real keyring or the repository's `.env`.
-- Run `ruff check .`, `mypy`, and `pytest` before submitting changes. CI runs these checks after a regular package installation so the tests exercise the packaged resources.
+- Choose verification based on what changed. A visual or diff check is usually enough for a small cosmetic or documentation edit. Use targeted tests when behavior needs verification, and reserve the full suite for broad changes or an explicit request. CI runs `ruff check .`, `mypy`, and `pytest` after a regular package installation so the tests exercise the packaged resources.
 - A new setting in `Settings` needs a `Field` in `panel.FIELDS` (a test checks it).
