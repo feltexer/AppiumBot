@@ -64,10 +64,17 @@ def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
 
 async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> None:
     demo = page.get_by_role("button", name="Try demo")
+    run = page.get_by_role("button", name="Run", exact=True)
+    stop_button = page.get_by_role("button", name="Stop", exact=True)
     status = page.locator("#status-pill")
     screen = page.get_by_role("region", name="Device screen")
+    activity = page.get_by_role("region", name="Run activity")
+    back = screen.get_by_role("button", name="Back to latest")
+    await expect(run).to_be_enabled()
     await demo.click()
     await expect(status).to_have_text("Playing demo")
+    await expect(run).to_be_hidden()
+    await expect(stop_button).to_be_enabled()
     await expect(screen.get_by_text("Scripted replay", exact=False)).to_be_visible()
     await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
         "naturalWidth", 432
@@ -75,23 +82,82 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
     await expect(screen.locator(".marker")).to_be_visible()
     if screenshots is not None and not stop:
         await page.screenshot(path=screenshots / "demo-1-tap.png", animations="disabled")
+
+    first_step = activity.get_by_role("button", name="Step 1 tap_coordinates(x=145, y=99)")
+    thumbnail = activity.get_by_role("button", name="View screenshot for step 1")
+    first_src = await thumbnail.locator("img").get_attribute("src")
+    assert first_src is not None
     if stop:
-        await page.get_by_role("button", name="Stop", exact=True).click()
+        await first_step.click()
+    else:
+        await first_step.press("Enter")
+    first_shot = screen.get_by_role("img", name="Step 1 screenshot", exact=True)
+    await expect(first_step).to_have_attribute("aria-pressed", "true")
+    await expect(first_shot).to_have_attribute("src", first_src)
+    await expect(first_shot).to_be_in_viewport(ratio=1)
+    await expect(screen.get_by_text("Selected step", exact=True)).to_be_visible()
+    await expect(screen.locator("#now-action")).to_have_text("tap_coordinates(x=145, y=99)")
+
+    if stop:
+        if screenshots is not None:
+            await page.screenshot(
+                path=screenshots / "step-selected-narrow.png", animations="disabled"
+            )
+        await stop_button.click()
         await expect(status).to_have_text("Stopped")
     else:
         await expect(page.get_by_text("Typed 9 characters.", exact=True)).to_be_visible()
-        if screenshots is not None:
-            await page.screenshot(path=screenshots / "demo-2-text.png", animations="disabled")
         await expect(status).to_have_text("Demo complete")
         await expect(page.locator("#steps-count")).to_have_text("3")
         await expect(page.locator("#run-report")).to_contain_text("3 steps (8.3 s on Android 16)")
+        await expect(first_shot).to_have_attribute("src", first_src)
+        await expect(screen.locator(".marker")).to_be_visible()
+        if screenshots is not None:
+            await page.screenshot(
+                path=screenshots / "step-selected-desktop.png", animations="disabled"
+            )
+
+        second_step = activity.get_by_role("button", name="Step 2 type_text", exact=False)
+        await second_step.click()
+        await expect(first_step).to_have_attribute("aria-pressed", "false")
+        await expect(second_step).to_have_attribute("aria-pressed", "true")
+        second_shot = screen.get_by_role("img", name="Step 2 screenshot")
+        await expect(second_shot).not_to_have_attribute("src", first_src)
+        await expect(screen.locator(".marker")).to_have_count(0)
+        second_src = await second_shot.get_attribute("src")
+        assert second_src is not None
+        await screen.get_by_role("button", name="Expand", exact=True).click()
+        preview = page.get_by_role("dialog", name="Step 2 screenshot")
+        await expect(preview).to_be_visible()
+        await expect(preview.get_by_role("img")).to_have_attribute("src", second_src)
+        await page.keyboard.press("Escape")
+
+    await back.click()
+    await expect(back).to_be_hidden()
+    await expect(screen.get_by_text("Current step", exact=True)).to_be_visible()
+    if not stop:
+        await expect(screen.locator("#now-action")).to_have_text("finish_task()")
+        await expect(second_step).to_have_attribute("aria-pressed", "false")
+        for locator in (
+            screen.get_by_role("img", name="Device screenshot"),
+            screen.get_by_text("Current step"),
+            page.locator("#steps li").first,
+        ):
+            await expect(locator).to_be_in_viewport(ratio=1)
+        assert await page.evaluate("document.documentElement.scrollHeight <= window.innerHeight"), (
+            "The desktop panels should scroll internally"
+        )
         if screenshots is not None:
             await page.screenshot(path=screenshots / "demo-3-result.png", animations="disabled")
-            await screen.get_by_role("button", name="Expand", exact=True).click()
-            await expect(page.get_by_role("dialog", name="Device screenshot")).to_be_visible()
-            await page.screenshot(path=screenshots / "demo-4-expanded.png", animations="disabled")
-            await page.keyboard.press("Escape")
+        await first_step.click()
+        await demo.click()
+        await expect(back).to_be_hidden()
+        await expect(second_step).to_have_count(0)
+        await stop_button.click()
+        await expect(status).to_have_text("Stopped")
     await expect(demo).to_be_enabled()
+    await expect(run).to_be_enabled()
+    await expect(stop_button).to_be_hidden()
 
 
 async def check_panel(
@@ -111,6 +177,15 @@ async def check_panel(
 
     skill = page.get_by_label("Skill", exact=True)
     await expect(skill).to_be_visible()
+    goal = page.get_by_role("textbox", name="Goal", exact=True)
+    await skill.select_option("custom")
+    await expect(goal).to_have_attribute("placeholder", "Example: Open the Profile screen.")
+    await expect(goal).to_have_accessible_description("Leave blank to sign in.")
+    await skill.select_option("search")
+    await expect(goal).to_have_accessible_description(
+        "Enter the search query and any result you expect."
+    )
+    await expect(goal).to_have_attribute("placeholder", "")
     device = page.get_by_role("combobox", name="Device", exact=True)
     package = page.get_by_role("combobox", name="Target app", exact=True)
     model = page.get_by_role("combobox", name="Model", exact=True)
@@ -123,7 +198,10 @@ async def check_panel(
     await expect(model).to_have_value("claude-haiku-5-5")
     await model.select_option(label="Enter a model ID…")
     await model_id.fill("my-other-claude-model")
-    await page.get_by_role("button", name="Save to .env").click()
+    save = page.get_by_role("button", name="Save to .env")
+    await expect(save).to_be_hidden()
+    await page.get_by_text("Settings file", exact=True).press("Enter")
+    await save.click()
     await expect(page.locator("#settings-msg")).to_have_text("Saved to .env")
     await expect(model_id).to_have_value("my-other-claude-model")
     await page.reload()
@@ -178,9 +256,12 @@ async def check_panel(
     await expect(page.locator("#settings-msg")).to_have_text("Applied")
     await expect(skill).to_have_value("search")
 
-    await page.get_by_role("button", name="Run", exact=True).click()
+    run = page.get_by_role("button", name="Run", exact=True)
+    await run.press("Enter")
     status = page.locator("#status-pill")
     await expect(status).to_have_text("Running")
+    if not stop:
+        await expect(page.get_by_role("button", name="Stop", exact=True)).to_be_focused()
     await expect(page.locator("#demo-context")).to_be_hidden()
     await expect(page.get_by_text("Tapped (120, 195)", exact=True)).to_be_visible()
     screen = page.get_by_role("region", name="Device screen")
@@ -220,7 +301,7 @@ async def smoke(
         browser = await playwright.chromium.launch(channel=channel)
         server_task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
-            for width, height, scheme in ((1440, 900, "dark"), (390, 844, "light")):
+            for width, height, scheme in ((1280, 720, "dark"), (390, 844, "light")):
                 finish.clear()
                 context = await browser.new_context(
                     viewport={"width": width, "height": height}, color_scheme=scheme

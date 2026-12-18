@@ -13,10 +13,8 @@
     <div class="topbar-inner">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <div>
-          <h1>Vizz</h1>
-          <div class="brand-meta"><span>Android control panel</span><span id="version"></span></div>
-        </div>
+        <h1>Vizz</h1>
+        <span class="version" id="version"></span>
       </div>
       <nav class="workspace-nav" aria-label="Jump to panel section">
         <a href="#setup">Setup</a>
@@ -27,10 +25,7 @@
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme">
         <span class="theme-icon" aria-hidden="true"></span>
       </button>
-      <div class="run-controls">
-        <button class="primary run-button" id="run-button" type="button" disabled>Run</button>
-        <button class="stop-button" id="stop-button" type="button" disabled>Stop</button>
-      </div>
+      <button class="primary run-control" id="run-control" type="button" data-action="run" aria-disabled="true">Run</button>
     </div>
   </header>
 
@@ -39,10 +34,7 @@
 
     <section class="pane setup-pane" id="setup" aria-labelledby="setup-heading" tabindex="-1">
       <div class="pane-head">
-        <div class="setup-title">
-          <span class="setup-icon" aria-hidden="true"><span></span><span></span><span></span></span>
-          <h2 id="setup-heading">Run setup</h2>
-        </div>
+        <h2 id="setup-heading">Run setup</h2>
         <div class="tabs" role="tablist" aria-label="Run setup" data-tabs>
           <button class="tab" type="button" role="tab" id="settings-tab" aria-selected="true" aria-controls="tab-settings">Settings</button>
           <button class="tab" type="button" role="tab" id="credentials-tab" aria-selected="false" aria-controls="tab-credentials" tabindex="-1">Credentials</button>
@@ -53,14 +45,12 @@
         <form class="setup-form" id="settings-form" autocomplete="off">
           <div class="setup-fields" id="settings"></div>
           <div class="setup-footer">
-            <div class="actions settings-actions">
-              <button id="apply-settings" type="button" class="primary">Apply</button>
-              <button id="save-settings" type="button">Save to .env</button>
-            </div>
+            <div class="actions"><button id="apply-settings" type="button">Apply</button></div>
             <span class="msg" id="settings-msg" role="status"></span>
             <details class="env-location">
               <summary>Settings file <span class="disclosure-icon" aria-hidden="true"></span></summary>
               <code class="env-file mono" id="env-file"></code>
+              <button class="small" id="save-settings" type="button">Save to .env</button>
             </details>
           </div>
         </form>
@@ -76,7 +66,7 @@
           </label>
         </div>
         <div class="setup-footer">
-          <div class="actions"><button id="save-secrets" type="button" class="primary">Save credentials</button></div>
+          <div class="actions"><button id="save-secrets" type="button">Save credentials</button></div>
           <span class="msg" id="secrets-msg" role="status"></span>
         </div>
       </div>
@@ -99,9 +89,13 @@
             <p class="screen-empty-title" id="screen-empty-title">No screenshot yet</p>
             <p class="screen-empty-note" id="screen-empty-note">Run a task or try the demo.</p>
           </div>
+          <p class="screen-empty-title hidden" id="step-screen-empty">No screenshot for this step</p>
         </div>
         <div class="now">
-          <p class="now-label">Current step</p>
+          <div class="now-context">
+            <p class="now-label" id="now-label">Current step</p>
+            <button class="back-to-latest hidden" id="back-to-latest" type="button">Back to latest</button>
+          </div>
           <div class="now-copy" role="status" aria-atomic="true">
             <div class="now-step" id="now-step">No actions yet</div>
             <div class="now-action mono" id="now-action"></div>

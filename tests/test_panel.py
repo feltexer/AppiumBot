@@ -436,6 +436,7 @@ def test_a_run_reports_its_result(make_state: Callable[..., PanelState]) -> None
         finished = wait_for_status(client, "finished")
 
     assert started.status_code == 202
+    assert started.json()["state"]["run_id"] == finished["run_id"] == 1
     assert seen[0].max_steps == 7
     assert finished["report"] == {
         "exit_code": 0,
