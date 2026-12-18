@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>vision-android-agent · control panel</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1a1a1a">
+  <title>Vizz · Android control panel</title>
   <link rel="stylesheet" href="/panel.css">
   <script src="/panel.js" defer></script>
 </head>
@@ -12,8 +14,8 @@
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
       <div class="brand-text">
-        <h1>Android control panel</h1>
-        <div class="brand-meta"><span>vision-android-agent</span><span id="version"></span></div>
+        <h1>Vizz</h1>
+        <div class="brand-meta"><span>Android control panel</span><span id="version"></span></div>
       </div>
     </div>
     <nav class="workspace-nav" aria-label="Jump to panel section">
@@ -23,23 +25,24 @@
     </nav>
     <span class="pill" id="status-pill" data-status="idle" role="status">Idle</span>
     <div class="run-controls">
-      <button class="primary run-button" id="run-button" type="button" disabled>Run</button>
+      <button class="run-button" id="run-button" type="button" disabled>Run</button>
       <button class="stop-button" id="stop-button" type="button" disabled>Stop</button>
     </div>
   </header>
 
-  <div class="banner hidden" id="banner" role="status"></div>
-
   <main class="layout">
-    <section class="pane setup-pane" id="setup" aria-label="Run setup" tabindex="-1">
+    <div class="banner hidden" id="banner" role="status" tabindex="-1"></div>
+
+    <section class="pane setup-pane" id="setup" aria-labelledby="setup-heading" tabindex="-1">
       <div class="pane-head">
+        <h2 id="setup-heading">Run setup</h2>
         <div class="tabs" role="tablist" aria-label="Run setup" data-tabs>
           <button class="tab" type="button" role="tab" id="settings-tab" aria-selected="true" aria-controls="tab-settings">Settings</button>
           <button class="tab" type="button" role="tab" id="credentials-tab" aria-selected="false" aria-controls="tab-credentials" tabindex="-1">Credentials</button>
         </div>
       </div>
 
-      <div class="setup-content" id="tab-settings" role="tabpanel" aria-labelledby="settings-tab">
+      <div class="setup-content" id="tab-settings" role="tabpanel" aria-labelledby="settings-tab" tabindex="0">
         <form class="setup-form" id="settings-form" autocomplete="off">
           <div class="setup-fields" id="settings"></div>
           <div class="setup-footer">
@@ -48,12 +51,15 @@
               <button id="save-settings" type="button" class="ghost">Save to .env</button>
             </div>
             <span class="msg" id="settings-msg" role="status"></span>
-            <span class="env-file mono" id="env-file"></span>
+            <details class="env-location">
+              <summary>Settings file</summary>
+              <code class="env-file mono" id="env-file"></code>
+            </details>
           </div>
         </form>
       </div>
 
-      <div class="setup-content hidden" id="tab-credentials" role="tabpanel" aria-labelledby="credentials-tab">
+      <div class="setup-content hidden" id="tab-credentials" role="tabpanel" aria-labelledby="credentials-tab" tabindex="0">
         <div class="setup-fields">
           <p class="hint">Credentials are write-only. The model uses placeholders when signing in.</p>
           <div id="secrets"></div>
@@ -72,20 +78,32 @@
     <section class="pane monitor-pane" id="monitor" aria-labelledby="screen-heading" tabindex="-1">
       <div class="pane-head monitor-head">
         <h2 id="screen-heading">Device screen</h2>
-        <span class="screen-size mono" id="screen-size"></span>
+        <div class="screen-tools">
+          <span class="screen-size mono" id="screen-size"></span>
+          <button class="screen-expand hidden" id="expand-screen" type="button" aria-haspopup="dialog">Expand</button>
+        </div>
       </div>
       <div class="screen" id="screen">
-        <div class="screen-empty">Run a task to see the device screen.</div>
+        <div class="screen-empty" id="screen-empty">
+          <div class="screen-placeholder" aria-hidden="true"></div>
+          <p class="screen-empty-title" id="screen-empty-title">No screenshot yet</p>
+          <p class="screen-empty-note" id="screen-empty-note">Run a task to see the device screen.</p>
+        </div>
       </div>
       <div class="now">
-        <div class="now-step" id="now-step">No actions yet</div>
-        <div class="now-action mono" id="now-action"></div>
-        <div class="now-note" id="now-note"></div>
+        <p class="now-label">Current step</p>
+        <div class="now-copy" role="status" aria-atomic="true">
+          <div class="now-step" id="now-step">No actions yet</div>
+          <div class="now-action mono" id="now-action"></div>
+          <div class="now-note" id="now-note"></div>
+        </div>
+        <p class="run-report" id="run-report" role="status"></p>
       </div>
     </section>
 
-    <section class="pane activity-pane" id="activity" aria-label="Run activity" tabindex="-1">
+    <section class="pane activity-pane" id="activity" aria-labelledby="activity-heading" tabindex="-1">
       <div class="pane-head">
+        <h2 id="activity-heading">Run activity</h2>
         <div class="tabs" role="tablist" aria-label="Run activity" data-tabs>
           <button class="tab" type="button" role="tab" id="steps-tab" aria-selected="true" aria-controls="tab-steps">Steps <span class="count mono" id="steps-count">0</span></button>
           <button class="tab" type="button" role="tab" id="log-tab" aria-selected="false" aria-controls="tab-log" tabindex="-1">Log</button>
@@ -93,11 +111,17 @@
       </div>
       <div class="activity-content" id="tab-steps" role="tabpanel" aria-labelledby="steps-tab" tabindex="0">
         <ol class="steps" id="steps"></ol>
-        <p class="empty-note" id="steps-empty">Steps and their screenshots appear here during a run.</p>
+        <div class="empty-note" id="steps-empty">
+          <p>No steps yet</p>
+          <p>Actions, results and screenshots appear here as the agent works.</p>
+        </div>
       </div>
       <div class="activity-content hidden" id="tab-log" role="tabpanel" aria-labelledby="log-tab" tabindex="0">
         <div class="log mono" id="log"></div>
-        <p class="empty-note">Log messages appear here during a run.</p>
+        <div class="empty-note">
+          <p>No log messages yet</p>
+          <p>Runtime messages and errors appear here during a run.</p>
+        </div>
       </div>
     </section>
   </main>
@@ -105,16 +129,14 @@
   <dialog class="preview" id="preview" aria-labelledby="preview-heading">
     <div class="pane-head preview-head">
       <h2 id="preview-heading"></h2>
-      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+      <button id="close-preview" type="button" autofocus>Close</button>
     </div>
     <div class="screen preview-screen" id="preview-screen"></div>
   </dialog>
 
-  <div class="overlay hidden" id="locked">
-    <div class="overlay-box">
-      <h2>Panel locked</h2>
-      <p>Open the link printed in the terminal where the panel runs. Each start of the panel makes a new link.</p>
-    </div>
-  </div>
+  <dialog class="lock-dialog" id="locked" aria-labelledby="lock-heading" aria-describedby="lock-message">
+    <h2 id="lock-heading">Panel locked</h2>
+    <p id="lock-message">Open the link printed in the terminal where the panel runs. Each start of the panel makes a new link.</p>
+  </dialog>
 </body>
 </html>

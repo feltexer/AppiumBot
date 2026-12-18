@@ -29,7 +29,7 @@ let locked = false;
 let offline = false;
 let lastStatus = null; // the last status the server reported
 let stepsShown = 0;
-const run = { screen: null, lastStep: null, lastStepNumber: 0, hasResult: false };
+const run = { screen: null, points: [], lastStep: null, lastStepNumber: 0, hasResult: false };
 
 // --- Server calls ---------------------------------------------------------------------------
 
@@ -53,8 +53,10 @@ async function api(path, body) {
 }
 
 function lock() {
+  if (locked) return;
   locked = true;
-  $("locked").classList.remove("hidden");
+  $("preview").close();
+  $("locked").showModal();
   updateButtons();
 }
 
@@ -88,16 +90,20 @@ function renderSecrets(state) {
       placeholder: secret.set ? "Paste to replace" : "Paste to set",
       dataset: { name: secret.name },
     });
-    const show = el("button", { type: "button", class: "ghost small", textContent: "Show" });
+    const show = el("button", {
+      type: "button", class: "ghost small", textContent: "Show", "aria-label": `Show ${secret.label}`,
+    });
     show.addEventListener("click", () => {
       const hidden = input.type === "password";
       input.type = hidden ? "text" : "password";
       show.textContent = hidden ? "Hide" : "Show";
+      show.setAttribute("aria-label", `${show.textContent} ${secret.label}`);
     });
     const forget = el("button", {
       type: "button",
       class: "ghost small",
       textContent: "Forget",
+      "aria-label": `Forget ${secret.label}`,
       disabled: !secret.set && !secret.remembered,
     });
     forget.addEventListener("click", () => forgetSecret(secret));
@@ -171,7 +177,7 @@ function renderSettings(state) {
     const collapsible = group === "Advanced" || group === "Model";
     const container = collapsible
       ? el("details", { class: "group", dataset: { group }, open: expandedGroups.has(group) },
-        el("summary", { textContent: group }))
+        el("summary", { textContent: `${group} settings` }))
       : el("div", { class: "group" });
     for (const field of fields) container.append(renderField(field));
     box.append(container);
@@ -184,13 +190,14 @@ function renderSettings(state) {
     search: "Enter the search query and any result you expect to see.",
   };
   const updateTaskPlaceholder = () => {
+    const required = skill.value === "open-screen" || skill.value === "search";
     task.placeholder = taskPlaceholders[skill.value] || task.dataset.default;
-    task.setAttribute("aria-required", String(skill.value === "open-screen" || skill.value === "search"));
+    task.setAttribute("aria-required", String(required));
+    $("goal-required").classList.toggle("hidden", !required);
   };
   skill.addEventListener("change", updateTaskPlaceholder);
   updateTaskPlaceholder();
   $("env-file").textContent = state.env_file;
-  $("env-file").title = state.env_file;
   loadDevices();
 }
 
@@ -229,9 +236,14 @@ function renderField(field) {
     case "device": {
       control = el("select", { id, dataset: data });
       fillDevices(control, [], field.value);
-      const refresh = el("button", { type: "button", class: "ghost small", textContent: "Refresh" });
+      const refresh = el("button", {
+        id: "refresh-devices", type: "button", class: "ghost small", textContent: "Refresh",
+        "aria-label": "Refresh devices",
+      });
       refresh.addEventListener("click", loadDevices);
-      wrapper = el("div", { class: "device-row" }, control, refresh);
+      const status = el("p", { id: "device-status", class: "field-help device-status", role: "status" });
+      control.setAttribute("aria-describedby", status.id);
+      wrapper = el("div", {}, el("div", { class: "device-row" }, control, refresh), status);
       break;
     }
     default:
@@ -239,8 +251,11 @@ function renderField(field) {
   }
   if (help) control.setAttribute("aria-describedby", help.id);
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
+  const required = field.name === "TASK_GOAL"
+    ? el("span", { id: "goal-required", class: "field-required hidden", "aria-hidden": "true", textContent: "Required" })
+    : null;
   return el("div", { class: "field" },
-    el("label", { htmlFor: id, title: field.name, textContent: field.label }), wrapper || control, help);
+    el("label", { htmlFor: id, title: field.name }, field.label, required), wrapper || control, help);
 }
 
 function collectSettings() {
@@ -258,11 +273,11 @@ function collectSettings() {
   return values;
 }
 
-async function applySettings(save) {
+async function applySettings(save, showConfirmation = true) {
   try {
     const data = await api("/api/settings", { values: collectSettings(), save });
     renderSettings(data.state);
-    say("settings-msg", save ? "Saved to .env" : "Applied", "ok");
+    say("settings-msg", showConfirmation ? (save ? "Saved to .env" : "Applied") : "", "ok");
     return true;
   } catch (error) {
     say("settings-msg", error.message, "bad");
@@ -283,15 +298,28 @@ function fillDevices(select, devices, current) {
 }
 
 async function loadDevices() {
-  const select = document.querySelector('#settings [data-name="ADB_SERIAL"]');
-  if (!select) return;
-  const current = select.value;
+  const select = $("field-ADB_SERIAL");
+  const refresh = $("refresh-devices");
+  const status = $("device-status");
+  if (refresh.getAttribute("aria-disabled") === "true") return;
+  refresh.setAttribute("aria-disabled", "true");
+  status.className = "field-help device-status";
+  status.textContent = "Checking for devices…";
   try {
     const data = await api("/api/devices");
-    fillDevices(select, data.devices, current);
-    if (data.error) say("settings-msg", `adb: ${data.error}`, "bad");
+    if (data.error) throw new Error(data.error);
+    fillDevices(select, data.devices, select.value);
+    const ready = data.devices.filter((device) => device.state === "device").length;
+    status.classList.add(ready ? "ok" : "warn");
+    if (ready) status.textContent = ready === 1 ? "1 device ready" : `${ready} devices ready`;
+    else status.textContent = data.devices.length ? "No devices ready. Check USB debugging." : "No Android devices found.";
   } catch (error) {
-    if (!locked) say("settings-msg", error.message, "bad");
+    if (!locked) {
+      status.classList.add("warn");
+      status.textContent = `Device check failed. ${error.message}`;
+    }
+  } finally {
+    refresh.removeAttribute("aria-disabled");
   }
 }
 
@@ -302,15 +330,23 @@ async function loadDevices() {
 
 async function startRun() {
   $("run-button").disabled = true;
-  if (!(await applySettings(false))) {
+  if (!(await applySettings(false, false))) {
     $("settings-tab").click();
     $("settings-tab").focus();
     return updateButtons();
   }
   try {
     await api("/api/run", {});
+    if (window.matchMedia("(max-width: 720px)").matches) {
+      const monitor = $("monitor");
+      monitor.focus({ preventScroll: true });
+      monitor.scrollIntoView({ block: "start" });
+    }
   } catch (error) {
-    showBanner(error.message, "bad");
+    if (!locked) {
+      showBanner(error.message);
+      $("banner").focus();
+    }
     updateButtons();
   }
 }
@@ -320,19 +356,19 @@ async function stopRun() {
   try {
     await api("/api/stop", {});
   } catch (error) {
-    showBanner(error.message, "bad");
+    if (!locked) showBanner(error.message);
     updateButtons();
   }
 }
 
-function showBanner(text, kind) {
+function showBanner(text) {
   const banner = $("banner");
   banner.textContent = text;
-  banner.className = `banner ${kind}`;
+  banner.classList.remove("hidden");
 }
 
 function hideBanner() {
-  $("banner").className = "banner hidden";
+  $("banner").classList.add("hidden");
 }
 
 function applyStatus(status, report) {
@@ -347,11 +383,18 @@ function applyStatus(status, report) {
     if (report.stopped) [label, look] = ["Stopped", "idle"];
     else if (report.success) [label, look] = ["Success", "success"];
     else [label, look] = ["Failed", "failed"];
-    showBanner(report.message, report.stopped ? "neutral" : report.success ? "ok" : "bad");
+    const summary = $("run-report");
+    summary.textContent = report.message;
+    summary.dataset.outcome = look;
     if (!run.lastStepNumber) $("now-step").textContent = label;
   } else if (status === "running") {
     hideBanner();
   }
+  const awaitingScreen = status === "running";
+  $("screen-empty-title").textContent = awaitingScreen ? "Waiting for a screenshot" : "No screenshot yet";
+  $("screen-empty-note").textContent = awaitingScreen
+    ? "The screen will appear when the device sends its first frame."
+    : "Run a task to see the device screen.";
   pill.textContent = label;
   pill.dataset.status = look;
   updateButtons();
@@ -388,26 +431,31 @@ function renderShot(screen, points, alt = "Device screenshot") {
 
 function stepThumbnail(screen, points, step) {
   const button = el("button", {
-    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${step}`,
+    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${step}`, "aria-haspopup": "dialog",
   }, renderShot(screen, points, ""));
-  button.addEventListener("click", () => {
-    $("preview-heading").textContent = `Step ${step} screenshot`;
-    const box = $("preview-screen");
-    box.replaceChildren(renderShot(screen, points));
-    $("preview").showModal();
-    fitScreen(box);
-  });
+  button.addEventListener("click", () => openPreview(`Step ${step} screenshot`, screen, points));
   return button;
 }
 
-function showMainScreen(points) {
-  const box = $("screen");
-  if (!run.screen) {
-    box.replaceChildren(el("div", { class: "screen-empty", textContent: "Run a task to see the device screen." }));
-    return;
-  }
-  box.replaceChildren(renderShot(run.screen, points));
+function openPreview(title, screen, points) {
+  $("preview-heading").textContent = title;
+  const box = $("preview-screen");
+  box.replaceChildren(renderShot(screen, points));
+  $("preview").showModal();
   fitScreen(box);
+}
+
+function showMainScreen(points) {
+  run.points = points;
+  const box = $("screen");
+  const empty = $("screen-empty");
+  empty.classList.toggle("hidden", Boolean(run.screen));
+  $("expand-screen").classList.toggle("hidden", !run.screen);
+  box.querySelector(".shot")?.remove();
+  if (run.screen) {
+    box.append(renderShot(run.screen, points));
+    fitScreen(box);
+  }
 }
 
 function fitScreen(box) {
@@ -441,6 +489,7 @@ function resetRunView() {
   $("now-step").textContent = "Starting…";
   $("now-action").textContent = "";
   $("now-note").textContent = "";
+  $("run-report").textContent = "";
   showMainScreen([]);
 }
 
@@ -451,8 +500,9 @@ const handlers = {
   },
   screen(message) {
     run.screen = message;
-    $("screen-size").textContent =
-      `${message.width}×${message.height} model · ${message.device[0]}×${message.device[1]} device`;
+    const device = `${message.device[0]}×${message.device[1]}`;
+    const frame = `${message.width}×${message.height}`;
+    $("screen-size").textContent = device === frame ? device : `${device} device · ${frame} model`;
     showMainScreen([]);
   },
   action(message) {
@@ -565,7 +615,12 @@ function init() {
   $("save-settings").addEventListener("click", () => applySettings(true));
   $("run-button").addEventListener("click", startRun);
   $("stop-button").addEventListener("click", stopRun);
+  $("expand-screen").addEventListener("click", () => {
+    if (run.screen) openPreview("Device screenshot", run.screen, run.points);
+  });
+  $("close-preview").addEventListener("click", () => $("preview").close());
   $("preview").addEventListener("close", () => $("preview-screen").replaceChildren());
+  $("locked").addEventListener("cancel", (event) => event.preventDefault());
   document.querySelectorAll("[data-tabs]").forEach(bindTabs);
   const topbar = document.querySelector(".topbar");
   const resize = new ResizeObserver((entries) => {
@@ -587,7 +642,7 @@ function init() {
       connectEvents();
     })
     .catch((error) => {
-      if (!locked) showBanner(error.message, "bad");
+      if (!locked) showBanner(error.message);
     });
 }
 
