@@ -3,7 +3,7 @@
     1080,
     2400
   ],
-  "seconds": 18.5,
+  "seconds": 27.1,
   "steps": [
     {
       "action": "tap_coordinates(x=145, y=329)",
@@ -72,15 +72,15 @@
       "result": "Swiped from (315, 853) to (315, 581)."
     },
     {
-      "action": "tap_coordinates(x=320, y=271)",
+      "action": "tap_coordinates(x=321, y=266)",
       "points": [
         [
-          320,
-          271
+          321,
+          266
         ]
       ],
       "note": "Open the red Sauce Labs Backpack.",
-      "result": "Tapped (320, 271)."
+      "result": "Tapped (321, 266)."
     },
     {
       "action": "tap_coordinates(x=281, y=884)",
