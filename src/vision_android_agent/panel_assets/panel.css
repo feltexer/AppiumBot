@@ -604,6 +604,17 @@ dialog::backdrop { background: #080808b8; }
 .lock-dialog { width: min(410px, calc(100% - 32px)); padding: var(--inset); }
 .lock-dialog p { margin-top: 8px; color: var(--muted); }
 
+@media (min-width: 1121px) {
+  .layout {
+    --sidebar-width: clamp(280px, 23vw, 320px);
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--sidebar-width);
+  }
+  .workspace { display: contents; }
+  .monitor-pane .screen,
+  .monitor-pane .screen:has(.shot) { height: clamp(310px, 58dvh, 620px); }
+  .activity-content { max-height: clamp(260px, 58dvh, 620px); }
+}
+
 @media (max-width: 760px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .topbar-inner {
