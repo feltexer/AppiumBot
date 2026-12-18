@@ -3,29 +3,111 @@
     1080,
     2400
   ],
-  "seconds": 8.3,
+  "seconds": 18.5,
   "steps": [
     {
-      "action": "tap_coordinates(x=145, y=99)",
+      "action": "tap_coordinates(x=145, y=329)",
       "points": [
         [
           145,
-          99
+          329
         ]
       ],
-      "note": "Open search from the Settings home screen.",
-      "result": "Tapped (145, 99)."
+      "note": "Focus the test account's username field.",
+      "result": "Tapped (145, 329)."
     },
     {
-      "action": "type_text(text='font size')",
+      "action": "type_text(text='$SECRET_LOGIN')",
       "points": [],
-      "note": "Enter the search query.",
-      "result": "Typed 9 characters."
+      "note": "Enter the test username.",
+      "result": "Typed $SECRET_LOGIN (the real value was injected)."
+    },
+    {
+      "action": "tap_coordinates(x=146, y=436)",
+      "points": [
+        [
+          146,
+          436
+        ]
+      ],
+      "note": "Focus the test account's password field.",
+      "result": "Tapped (146, 436)."
+    },
+    {
+      "action": "type_text(text='$SECRET_PASSWORD')",
+      "points": [],
+      "note": "Enter the test password using the credential placeholder.",
+      "result": "Typed $SECRET_PASSWORD (the real value was injected)."
+    },
+    {
+      "action": "press_key(key='BACK')",
+      "points": [],
+      "note": "Dismiss the keyboard to reveal the sign-in button.",
+      "result": "Pressed BACK."
+    },
+    {
+      "action": "tap_coordinates(x=216, y=567)",
+      "points": [
+        [
+          216,
+          567
+        ]
+      ],
+      "note": "Sign in to the test account.",
+      "result": "Tapped (216, 567)."
+    },
+    {
+      "action": "swipe(x1=315, y1=853, x2=315, y2=581)",
+      "points": [
+        [
+          315,
+          853
+        ],
+        [
+          315,
+          581
+        ]
+      ],
+      "note": "Bring the red backpack fully into view.",
+      "result": "Swiped from (315, 853) to (315, 581)."
+    },
+    {
+      "action": "tap_coordinates(x=320, y=271)",
+      "points": [
+        [
+          320,
+          271
+        ]
+      ],
+      "note": "Open the red Sauce Labs Backpack.",
+      "result": "Tapped (320, 271)."
+    },
+    {
+      "action": "tap_coordinates(x=281, y=884)",
+      "points": [
+        [
+          281,
+          884
+        ]
+      ],
+      "note": "Add one red backpack to the cart.",
+      "result": "Tapped (281, 884)."
+    },
+    {
+      "action": "tap_coordinates(x=397, y=79)",
+      "points": [
+        [
+          397,
+          79
+        ]
+      ],
+      "note": "Open the cart to check the product and quantity.",
+      "result": "Tapped (397, 79)."
     },
     {
       "action": "finish_task()",
       "points": [],
-      "note": "The first search result is Font size."
+      "note": "My Cart shows the red Sauce Labs Backpack with quantity 1."
     }
   ]
 }

@@ -1,16 +1,18 @@
 # Vizz
 
-[![CI](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/feltexer/vizz-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/feltexer/vizz-agent/actions/workflows/ci.yml)
 
 **Android automation from screenshots.** Claude chooses actions from the device screen, a Python
 orchestrator runs them over ADB, and the local Vizz panel shows each screenshot, tap and result.
 Navigation uses screenshots and coordinates without Appium, UI trees or app-specific selectors.
 
-![Vizz shows the tap on Search Settings, the typed query and the Font size result](docs/vizz-demo.gif)
+![Vizz signs in, finds the red backpack and verifies it in the Android cart](docs/vizz-demo.gif)
 
-**Recorded on Android 16.** A scripted run searched for `font size` in Android Settings and reached
-the result in 3 steps and 8.3 seconds. Vizz executed the actions over ADB and captured the screens.
-The 30-second preview shows the same recording you can replay in the panel.
+**Recorded on Android 16.** Vizz used ADB to sign in with a test account, find the red Sauce Labs
+Backpack, and verify one item in **My Cart**. The 12.4-second preview condenses the scripted run
+packaged with the panel.
+
+[Watch the MP4](docs/vizz-demo.mp4?raw=true) · [Sauce Labs My Demo App](https://github.com/saucelabs/my-demo-app-android)
 
 ## Try the demo
 
