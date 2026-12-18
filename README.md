@@ -16,7 +16,10 @@ verify one item in **My Cart**.
 
 ## Try the demo
 
-With Python 3.11 or later, run from the repository root.
+[Play the interactive demo in your browser](https://feltexer.github.io/vizz-agent/).
+You can pause playback or select any recorded step to inspect its screenshot and action.
+
+To try the same recording in the local panel, run from the repository root with Python 3.11 or later.
 
 ```sh
 python -m pip install ".[panel]"
