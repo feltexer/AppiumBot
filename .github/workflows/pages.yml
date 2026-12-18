@@ -8,6 +8,7 @@ on:
       - src/vision_android_agent/panel_assets/demo.json
       - src/vision_android_agent/panel_assets/demo-*.png
       - src/vision_android_agent/panel_assets/panel.css
+      - src/vision_android_agent/panel_assets/favicon.svg
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -29,7 +30,7 @@ jobs:
         run: |
           mkdir -p _site/assets
           cp pages/index.html pages/demo.css pages/demo.js _site/
-          cp src/vision_android_agent/panel_assets/{panel.css,demo.json,demo-*.png} _site/assets/
+          cp src/vision_android_agent/panel_assets/{panel.css,favicon.svg,demo.json,demo-*.png} _site/assets/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
