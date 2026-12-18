@@ -417,6 +417,28 @@ def test_a_run_needs_the_credentials(make_state: Callable[..., PanelState]) -> N
     assert "APP_LOGIN, APP_PASSWORD" in response.json()["error"]
 
 
+def test_a_selected_skill_is_saved_and_started_without_credentials(
+    make_state: Callable[..., PanelState], tmp_path: Path
+) -> None:
+    seen: list[Settings] = []
+
+    async def runner(settings: Settings, sink: EventSink) -> RunReport:
+        seen.append(settings)
+        return RunReport(0, "Done")
+
+    settings = {"TASK_SKILL": "open-screen", "TASK_GOAL": "Open Notifications"}
+    with open_panel(make_state(runner=runner)) as client:
+        saved = client.post("/api/settings", json={"values": settings, "save": True})
+        started = client.post("/api/run", json={})
+        wait_for_status(client, "finished")
+
+    assert saved.status_code == 200
+    assert dotenv_values(tmp_path / ".env") == settings
+    assert started.status_code == 202
+    assert seen[0].task_skill == "open-screen"
+    assert seen[0].task_goal.endswith("Open Notifications")
+
+
 def test_stop_cancels_the_run_and_changes_wait_for_it(
     make_state: Callable[..., PanelState],
 ) -> None:

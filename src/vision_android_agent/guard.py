@@ -27,14 +27,19 @@ class SecretGuard:
     placeholder is the whole argument and the target app has the focus.
     """
 
-    def __init__(self, adb: AdbEngine, app_package: str | None) -> None:
+    def __init__(
+        self, adb: AdbEngine, app_package: str | None, *, credentials_enabled: bool = True
+    ) -> None:
         self._adb = adb
         self._app_package = app_package
+        self._credentials_enabled = credentials_enabled
         self._warned_no_package = False
 
     async def resolve(self, text: str) -> tuple[str, str | None]:
         """Return (text for the device, the placeholder used or None)."""
         if text in SECRET_PLACEHOLDERS:
+            if not self._credentials_enabled:
+                raise SecurityViolation("credential input is disabled for this skill")
             value = os.getenv(SECRET_PLACEHOLDERS[text])
             if not value:
                 raise SecurityViolation(f"{text} is not configured on the orchestrator side")

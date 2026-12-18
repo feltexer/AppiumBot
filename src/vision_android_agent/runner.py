@@ -61,7 +61,7 @@ async def run_agent(
 
     Cancelling the task stops the run; the device setting is restored all the same.
     """
-    if missing := missing_secrets():
+    if settings.credentials_enabled and (missing := missing_secrets()):
         return _fail(EXIT_CONFIG, f"Missing secret environment variables: {', '.join(missing)}")
 
     adb = adb or AdbEngine(settings.adb_path, settings.adb_serial, settings.adb_timeout_sec)
@@ -75,7 +75,9 @@ async def run_agent(
             original_show_password = await adb.get_show_password()
             await adb.set_show_password("0")
 
-        guard = SecretGuard(adb, settings.app_package)
+        guard = SecretGuard(
+            adb, settings.app_package, credentials_enabled=settings.credentials_enabled
+        )
         outcome = await Orchestrator(settings, adb, agent, guard, on_event).run()
         result = "SUCCESS" if outcome.success else "FAILED"
         message = f"{result} after {outcome.steps} steps ({outcome.reason})"

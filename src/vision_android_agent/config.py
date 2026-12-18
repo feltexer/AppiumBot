@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from importlib.resources import files
 
 # Placeholder the model sees -> environment variable that holds the real value.
 # The real values are deliberately NOT read here: the orchestrator reads them with os.getenv()
@@ -20,6 +21,12 @@ SENSITIVE_ENV: tuple[str, ...] = (*SECRET_PLACEHOLDERS.values(), "ANTHROPIC_API_
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+TASK_SKILLS = ("custom", "login", "open-screen", "search")
+
+DEFAULT_TASK_GOAL = (
+    "Log in to the app using the provided credentials and stop on the first screen "
+    "shown after a successful login."
+)
 
 # The high-resolution vision limit of current models: 2576 px on the long side.
 MAX_IMAGE_EDGE = 2576
@@ -69,6 +76,26 @@ def _bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     raise ConfigError(f"{name} must be a boolean, got {raw!r}")
 
 
+def _task_prompt(skill: str, goal: str | None) -> str:
+    if skill == "custom":
+        return goal or DEFAULT_TASK_GOAL
+    if skill != "login" and goal is None:
+        raise ConfigError(f"TASK_GOAL is required for the {skill} skill")
+
+    path = files("vision_android_agent").joinpath("skills", skill, "SKILL.md")
+    try:
+        document = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ConfigError(f"Could not read the bundled {skill} skill") from exc
+    _, _, body = document.partition("\n---\n")
+    instructions = body.strip()
+    if not document.startswith("---\n") or not instructions:
+        raise ConfigError(f"The bundled {skill} skill is missing its instructions")
+    if goal is not None:
+        instructions += f"\n\nTask details from the user:\n{goal}"
+    return instructions
+
+
 @dataclass(frozen=True)
 class Settings:
     # ADB
@@ -97,6 +124,11 @@ class Settings:
     clear_field_max_chars: int
 
     log_level: str
+    task_skill: str = "custom"
+
+    @property
+    def credentials_enabled(self) -> bool:
+        return self.task_skill in ("custom", "login")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -115,6 +147,9 @@ class Settings:
         log_level = (_str(env, "LOG_LEVEL") or "INFO").upper()
         if log_level not in LOG_LEVELS:
             raise ConfigError(f"LOG_LEVEL must be one of {LOG_LEVELS}, got {log_level!r}")
+        task_skill = (_str(env, "TASK_SKILL") or "custom").lower()
+        if task_skill not in TASK_SKILLS:
+            raise ConfigError(f"TASK_SKILL must be one of {', '.join(TASK_SKILLS)}")
 
         return cls(
             adb_path=_str(env, "ADB_PATH") or "adb",
@@ -124,11 +159,8 @@ class Settings:
             claude_effort=effort,
             claude_max_tokens=_int(env, "BOT_MAX_TOKENS", 16000, 1024, 64000),
             claude_fallbacks=_bool(env, "BOT_FALLBACKS", True),
-            task_goal=_str(env, "TASK_GOAL")
-            or (
-                "Log in to the app using the provided credentials and stop on the first screen "
-                "shown after a successful login."
-            ),
+            task_goal=_task_prompt(task_skill, _str(env, "TASK_GOAL")),
+            task_skill=task_skill,
             app_package=_str(env, "APP_PACKAGE"),
             max_steps=_int(env, "MAX_STEPS", 30, 1, 500),
             max_security_violations=_int(env, "MAX_SECURITY_VIOLATIONS", 3, 1, 50),

@@ -165,6 +165,18 @@ function renderSettings(state) {
     for (const field of fields) container.append(renderField(field));
     box.append(container);
   }
+  const skill = $("field-TASK_SKILL");
+  const task = $("field-TASK_GOAL");
+  const taskPlaceholders = {
+    login: "Optional. Describe the screen that confirms sign-in.",
+    "open-screen": "Name the screen to open, e.g. Settings > Notifications.",
+    search: "Enter the search query and any result you expect to see.",
+  };
+  const updateTaskPlaceholder = () => {
+    task.placeholder = taskPlaceholders[skill.value] || task.dataset.default;
+  };
+  skill.addEventListener("change", updateTaskPlaceholder);
+  updateTaskPlaceholder();
   $("env-file").textContent = state.env_file;
   $("env-file").title = state.env_file;
   loadDevices();

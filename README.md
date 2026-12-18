@@ -96,6 +96,23 @@ Exit codes: `0` success, `1` task not completed, `2` configuration, `3` ADB, `4`
 Every setting is described in [.env.example](.env.example) and
 [docs/architecture.md § 8](docs/architecture.md#8-configuration).
 
+### Task skills
+
+Open the target app on the device before running a skill. In the control panel, choose **Skill**
+under **Task**. For the CLI, set `TASK_SKILL` and, where needed, `TASK_GOAL` in your environment or
+`.env`, then run `vision-android-agent`.
+
+| `TASK_SKILL` | What it does | `TASK_GOAL` |
+|---|---|---|
+| `custom` (default) | Runs a free-form task. The default task is to sign in. | Optional |
+| `login` | Signs in and stops on a screen that confirms it. | Optional, e.g. `The dashboard shows Account in the top right` |
+| `open-screen` | Opens a specific screen and stops there. | Required, e.g. `Open Settings > Notifications` |
+| `search` | Runs an in-app search and stops on the results screen. | Required, e.g. `Search for wireless headphones` |
+
+`custom` and `login` use the existing credential configuration. `open-screen` and `search` can
+run without app credentials. Search queries use printable ASCII, and the literal sequence `%s`
+is unsupported. The bundled workflows live in [skills](src/vision_android_agent/skills).
+
 ### Control panel
 
 Instead of editing `.env`, you can run a local panel in the browser: paste the credentials, pick

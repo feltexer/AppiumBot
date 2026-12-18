@@ -81,6 +81,37 @@ async def test_missing_secrets_are_exit_code_2(
     assert "APP_LOGIN, APP_PASSWORD" in report.message
 
 
+@pytest.mark.parametrize("has_secrets", [False, True])
+async def test_search_runs_without_credentials_and_blocks_placeholder_use(
+    device: FakeDevice, monkeypatch: pytest.MonkeyPatch, has_secrets: bool
+) -> None:
+    for name in ("APP_LOGIN", "APP_PASSWORD"):
+        if has_secrets:
+            monkeypatch.setenv(name, "unused-secret")
+        else:
+            monkeypatch.delenv(name, raising=False)
+    goal = "Search for blue shoes"
+    settings = Settings.from_mapping(
+        {"TASK_SKILL": "search", "TASK_GOAL": goal, "ACTION_DELAY_SEC": "0"}
+    )
+    agent = ClosingAgent(
+        call("type_text", text="$SECRET_PASSWORD"),
+        call("type_text", text="blue shoes"),
+        call("finish_task"),
+    )
+
+    report = await start(settings, device, agent)
+
+    assert report.exit_code == 0
+    assert agent.task is not None and agent.task.startswith("# Search the app")
+    assert agent.task.endswith(goal)
+    assert agent.results[0] == (
+        "Refused by security policy: credential input is disabled for this skill",
+        True,
+    )
+    assert device.calls == [("text", "blue shoes", False)]
+
+
 async def test_an_adb_failure_is_exit_code_3(
     device: FakeDevice, make_settings: SettingsFactory, secrets: None
 ) -> None:

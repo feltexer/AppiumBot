@@ -39,6 +39,7 @@ from vision_android_agent.config import (
     EFFORT_LEVELS,
     LOG_LEVELS,
     SECRET_PLACEHOLDERS,
+    TASK_SKILLS,
     ConfigError,
     Settings,
     missing_secrets,
@@ -130,6 +131,7 @@ class Field:
 
 
 FIELDS: tuple[Field, ...] = (
+    Field("TASK_SKILL", "task_skill", "Skill", "Task", "select", TASK_SKILLS),
     Field("TASK_GOAL", "task_goal", "Task", "Task", "textarea"),
     Field(
         "APP_PACKAGE",
@@ -649,7 +651,7 @@ class PanelState:
             settings = Settings.from_mapping(self.values)
         except ConfigError as exc:
             raise PanelError(str(exc)) from None
-        if missing := missing_secrets():
+        if settings.credentials_enabled and (missing := missing_secrets()):
             raise PanelError(f"set these credentials first: {', '.join(missing)}")
 
         logging.getLogger().setLevel(settings.log_level)
