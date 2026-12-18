@@ -23,6 +23,15 @@ const CUSTOM_LABELS = {
   APP_PACKAGE: ["Enter a package ID…", "Android package ID"],
   ADB_PATH: ["Use a custom path…", "ADB executable path"],
 };
+const STEP_TITLES = new Map([
+  ["tap_coordinates", "Tap"],
+  ["swipe", "Swipe"],
+  ["type_text", "Type text"],
+  ["press_key", "Press key"],
+  ["clear_field", "Clear field"],
+  ["finish_task", "Finish task"],
+  ["report_blocked", "Report blocker"],
+]);
 
 const themeRoot = document.documentElement;
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -76,7 +85,9 @@ function el(tag, props = {}, ...children) {
 let locked = false;
 let offline = false;
 let lastStatus = null; // the last status the server reported
-const run = { id: 0, frame: null, lastStep: null, selectedStep: null, stepCount: 0 };
+let appliedSettings = "";
+let settingsRequestPending = false;
+const run = { id: 0, frame: null, steps: [], selectedStep: null };
 
 // --- Server calls ---------------------------------------------------------------------------
 
@@ -252,11 +263,15 @@ function renderSettings(state) {
     packageId.required = appPackage.required;
     packageHelp.hidden = !appPackage.required;
     appPackage.setAttribute("aria-describedby", appPackage.required ? `${packageHelp.id} package-status` : "package-status");
+    if (appPackage.required) packageId.setAttribute("aria-describedby", packageHelp.id);
+    else packageId.removeAttribute("aria-describedby");
     $("app-package-required").classList.toggle("hidden", !appPackage.required);
   };
   skill.addEventListener("change", updateTaskHint);
   updateTaskHint();
   $("env-file").textContent = state.env_file;
+  appliedSettings = JSON.stringify(collectSettings());
+  updateApplyButton();
   bindDeviceDiscovery();
 }
 
@@ -306,7 +321,7 @@ function renderField(field) {
       control = el("select", { id, dataset: data });
       fillDevices(control, [], field.value);
       const refresh = el("button", {
-        id: "refresh-devices", type: "button", class: "ghost small", textContent: "Refresh",
+        id: "refresh-devices", type: "button", class: "quiet small", textContent: "Refresh",
         "aria-label": "Refresh devices",
       });
       const status = el("p", { id: "device-status", class: "field-help device-status", role: "status" });
@@ -323,7 +338,7 @@ function renderField(field) {
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
   const requiredId = { TASK_GOAL: "goal-required", APP_PACKAGE: "app-package-required" }[field.name];
   const required = requiredId
-    ? el("span", { id: requiredId, class: "field-required hidden", "aria-hidden": "true", textContent: "Required" })
+    ? el("span", { id: requiredId, class: "field-required hidden", "aria-hidden": "true", textContent: "*" })
     : null;
   return el("div", { class: "field" },
     el("label", { htmlFor: id, title: field.name }, field.label, required), wrapper || control, help);
@@ -386,15 +401,26 @@ function collectSettings() {
 }
 
 async function applySettings(save, showConfirmation = true) {
+  const values = collectSettings();
+  settingsRequestPending = true;
+  updateButtons();
   try {
-    const data = await api("/api/settings", { values: collectSettings(), save });
+    const data = await api("/api/settings", { values, save });
     renderSettings(data.state);
     say("settings-msg", showConfirmation ? (save ? "Saved to .env" : "Applied") : "", "ok");
     return true;
   } catch (error) {
     say("settings-msg", error.message, "bad");
     return false;
+  } finally {
+    settingsRequestPending = false;
+    updateButtons();
   }
+}
+
+function updateApplyButton() {
+  $("apply-settings").disabled = $("save-settings").disabled
+    || !appliedSettings || JSON.stringify(collectSettings()) === appliedSettings;
 }
 
 function fillDevices(select, devices, current) {
@@ -571,7 +597,6 @@ function applyStatus({ status, report, demo, run_id: runId }) {
     const summary = $("run-report");
     summary.textContent = report.message;
     summary.dataset.outcome = look;
-    if (!run.lastStep) $("now-step").textContent = label;
   } else if (status === "running") {
     hideBanner();
   }
@@ -583,15 +608,16 @@ function applyStatus({ status, report, demo, run_id: runId }) {
   $("screen-empty-note").textContent = awaitingScreen
     ? (demo ? "" : "The screen will appear when the device sends its first frame.")
     : "Run a task or try the demo.";
-  pill.textContent = label;
+  $("status-label").textContent = label;
   pill.dataset.status = look;
+  updateStepCounts();
   updateButtons();
 }
 
 function setOffline() {
   offline = true;
   const pill = $("status-pill");
-  pill.textContent = "Offline";
+  $("status-label").textContent = "Offline";
   pill.dataset.status = "offline";
   updateButtons();
 }
@@ -602,9 +628,14 @@ function updateButtons() {
   control.textContent = busy ? "Stop" : "Run";
   control.dataset.action = busy ? "stop" : "run";
   control.classList.toggle("primary", !busy);
-  control.setAttribute("aria-disabled", String(locked || offline || runRequestPending || lastStatus === "stopping"));
-  $("demo-button").disabled = locked || offline || busy || runRequestPending;
-  for (const id of ["save-secrets", "apply-settings", "save-settings"]) $(id).disabled = locked || offline || busy;
+  control.title = busy ? "" : "Applies current settings and runs";
+  const requestPending = runRequestPending || settingsRequestPending;
+  control.setAttribute("aria-disabled", String(locked || offline || requestPending || lastStatus === "stopping"));
+  $("demo-button").disabled = locked || offline || busy || requestPending;
+  $("save-secrets").disabled = locked || offline || busy || requestPending;
+  $("save-settings").disabled = locked || offline || busy || requestPending;
+  $("settings").inert = settingsRequestPending;
+  updateApplyButton();
 }
 
 // --- Live view ------------------------------------------------------------------------------
@@ -651,33 +682,67 @@ function showMainScreen() {
   $("screen-empty").classList.toggle("hidden", Boolean(frame || run.selectedStep));
   $("step-screen-empty").classList.toggle("hidden", Boolean(frame) || !run.selectedStep);
   $("expand-screen").classList.toggle("hidden", !frame);
+  $("coordinate-tools").classList.toggle("hidden", !frame);
   box.querySelector(".shot")?.remove();
-  const size = $("screen-size");
-  if (!frame) {
-    size.textContent = "";
-    return;
-  }
-  const device = `${frame.device[0]}×${frame.device[1]}`;
-  const model = `${frame.width}×${frame.height}`;
-  size.textContent = device === model ? device : `${device} device · ${model} model`;
+  showCoordinates();
+  if (!frame) return;
   box.append(renderShot(frame, viewedScreenshotTitle()));
   fitScreen(box);
 }
 
-function showStepDetails() {
-  const action = (run.selectedStep ?? run.lastStep)?.action;
-  $("now-label").textContent = run.selectedStep ? "Selected step" : "Current step";
-  $("back-to-latest").classList.toggle("hidden", !run.selectedStep);
-  $("now-step").textContent = action ? `Step ${action.step} / ${action.max_steps}` : "Starting…";
-  $("now-action").textContent = action?.action ?? "";
-  $("now-note").textContent = action?.note ?? "";
+function showCoordinates() {
+  const frame = viewedFrame();
+  const readout = $("coordinate-readout");
+  const show = frame && $("inspect-coordinates").getAttribute("aria-pressed") === "true";
+  readout.classList.toggle("hidden", !show);
+  if (!frame) return;
+
+  const deviceSpace = $("coordinate-space").value === "device";
+  const [width, height] = deviceSpace ? frame.device : [frame.width, frame.height];
+  $("screen-size").textContent = `${width}×${height}`;
+  if (!show) return;
+
+  const labels = frame.points.map(([x, y], index) => {
+    // Display the same device pixel as ScreenFrame.to_device; the marker stays in model space.
+    const px = deviceSpace ? Math.min(Math.floor((x + 0.5) * width / frame.width), width - 1) : x;
+    const py = deviceSpace ? Math.min(Math.floor((y + 0.5) * height / frame.height), height - 1) : y;
+    const label = frame.points.length === 1 ? "Tap" : index === 0 ? "Start" : "End";
+    return `${label} ${px}, ${py}`;
+  });
+  const text = labels.join(" · ") || "No action coordinates for this frame.";
+  if (readout.textContent !== text) readout.textContent = text;
+}
+
+function neighboringStep(offset) {
+  const index = run.selectedStep ? run.steps.indexOf(run.selectedStep) : run.steps.length;
+  return run.steps[index + offset];
+}
+
+function updateStepNavigation() {
+  const last = run.steps.at(-1);
+  const position = $("step-position");
+  const step = run.selectedStep ?? last;
+  const text = step ? `Step ${step.action.step} / ${last.action.step}` : "No steps yet";
+  if (position.textContent !== text) position.textContent = text;
+  $("previous-step").disabled = !neighboringStep(-1);
+  $("next-step").disabled = !neighboringStep(1);
+  $("back-to-live").disabled = !run.selectedStep;
+}
+
+function updateStepCounts() {
+  const count = run.steps.at(-1)?.action.step ?? 0;
+  const status = $("status-count");
+  const text = count || lastStatus === "running" ? `· ${count} ${count === 1 ? "step" : "steps"}` : "";
+  if (status.textContent !== text) status.textContent = text;
+  $("steps-count").textContent = String(count);
+  updateStepNavigation();
 }
 
 function selectStep(step) {
   run.selectedStep?.button.setAttribute("aria-pressed", "false");
   run.selectedStep = step;
   step?.button.setAttribute("aria-pressed", "true");
-  showStepDetails();
+  updateStepNavigation();
   showMainScreen();
 }
 
@@ -703,41 +768,40 @@ function fitScreen(box) {
   shot.style.height = `${Math.floor(height * scale)}px`;
 }
 
-function keepScrolledDown(container, append) {
-  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 40;
+function keepScrolledDown(container, append, follow = true) {
+  const atBottom = follow && container.scrollHeight - container.scrollTop - container.clientHeight < 40;
   append();
   if (atBottom) container.scrollTop = container.scrollHeight;
 }
 
 function resetRunView() {
   run.frame = null;
-  run.lastStep = null;
+  run.steps = [];
   run.selectedStep = null;
-  run.stepCount = 0;
   $("steps").replaceChildren();
-  $("steps-count").textContent = "0";
   $("steps-empty").classList.remove("hidden");
   $("run-report").textContent = "";
-  showStepDetails();
   showMainScreen();
 }
 
 function appendStep(action, frame) {
   const numberId = `step-${action.step}-number`;
+  const titleId = `step-${action.step}-title`;
   const actionId = `step-${action.step}-action`;
   const result = el("span", { class: "step-result", id: `step-${action.step}-result`, hidden: true });
-  const meta = el("span", { class: "step-meta" },
-    el("span", { class: "step-number mono", id: numberId, textContent: `Step ${action.step}` }),
-    result);
-  const command = el("span", { class: "step-action mono", id: actionId, textContent: action.action });
+  const actionName = action.action.split("(", 1)[0];
+  const heading = el("span", { class: "step-heading" },
+    el("span", { class: "step-title", id: titleId, textContent: STEP_TITLES.get(actionName) ?? "Action" }),
+    el("span", { class: "step-number mono", id: numberId, textContent: `Step ${action.step}` }));
+  const command = el("code", { class: "step-action mono", id: actionId, textContent: action.action });
   const note = action.note
     ? el("span", { class: "step-note", id: `step-${action.step}-note`, textContent: action.note })
     : null;
   const button = el("button", {
     type: "button", class: "step-select", "aria-controls": "monitor", "aria-pressed": "false",
-    "aria-labelledby": `${numberId} ${actionId}`,
-    "aria-describedby": note ? `${result.id} ${note.id}` : result.id,
-  }, command, meta, note);
+    "aria-labelledby": `${numberId} ${titleId}`,
+    "aria-describedby": note ? `${actionId} ${note.id} ${result.id}` : `${actionId} ${result.id}`,
+  }, heading, command, note, result);
   const step = { action, frame, button, result };
   button.addEventListener("click", () => {
     selectStep(run.selectedStep === step ? null : step);
@@ -745,10 +809,9 @@ function appendStep(action, frame) {
   });
   const thumbnail = frame ? stepThumbnail(frame, action.step) : null;
   const item = el("li", { class: "step" }, button, thumbnail);
-  keepScrolledDown($("tab-steps"), () => $("steps").append(item));
-  run.lastStep = step;
-  run.stepCount += 1;
-  $("steps-count").textContent = String(run.stepCount);
+  keepScrolledDown($("tab-steps"), () => $("steps").append(item), !run.selectedStep);
+  run.steps.push(step);
+  updateStepCounts();
   $("steps-empty").classList.add("hidden");
 }
 
@@ -762,7 +825,7 @@ const handlers = {
     if (!run.selectedStep) showMainScreen();
   },
   action(message) {
-    const lastNumber = run.lastStep?.action.step ?? 0;
+    const lastNumber = run.steps.at(-1)?.action.step ?? 0;
     if (message.step < lastNumber) return;
 
     // Keep the frame stored for each step intact when subsequent events update the live view.
@@ -773,19 +836,16 @@ const handlers = {
     if (frame) run.frame = frame;
     else if (current?.points.length) run.frame = { ...current, points: [] };
     if (message.step > lastNumber) appendStep(message, frame); // the latest action can replay on reconnect
-    if (!run.selectedStep) {
-      showStepDetails();
-      showMainScreen();
-    }
+    if (!run.selectedStep) showMainScreen();
   },
   result(message) {
-    const step = run.lastStep;
+    const step = run.steps.at(-1);
     if (!step || !step.result.hidden || message.step !== step.action.step) return;
     keepScrolledDown($("tab-steps"), () => {
       step.result.classList.toggle("bad", message.is_error);
       step.result.textContent = message.summary;
       step.result.hidden = false;
-    });
+    }, !run.selectedStep);
   },
   log(message) {
     const line = el("div", { class: `log-line ${message.level}` },
@@ -870,6 +930,8 @@ function init() {
   $("save-secrets").addEventListener("click", saveSecrets);
   $("apply-settings").addEventListener("click", () => applySettings(false));
   $("save-settings").addEventListener("click", () => applySettings(true));
+  $("settings").addEventListener("input", updateApplyButton);
+  $("settings").addEventListener("change", updateApplyButton);
   const runControl = $("run-control");
   runControl.addEventListener("click", () => {
     if (runControl.getAttribute("aria-disabled") === "true") return;
@@ -881,7 +943,19 @@ function init() {
     const frame = viewedFrame();
     if (frame) openPreview(viewedScreenshotTitle(), frame);
   });
-  $("back-to-latest").addEventListener("click", () => {
+  $("coordinate-space").addEventListener("change", showCoordinates);
+  $("inspect-coordinates").addEventListener("click", (event) => {
+    const control = event.currentTarget;
+    control.setAttribute("aria-pressed", String(control.getAttribute("aria-pressed") !== "true"));
+    showCoordinates();
+  });
+  for (const [id, offset] of [["previous-step", -1], ["next-step", 1]]) {
+    $(id).addEventListener("click", () => {
+      const step = neighboringStep(offset);
+      if (step) selectStep(step);
+    });
+  }
+  $("back-to-live").addEventListener("click", () => {
     selectStep(null);
     $("monitor").focus({ preventScroll: true });
   });
