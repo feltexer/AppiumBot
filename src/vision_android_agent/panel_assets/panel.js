@@ -76,8 +76,7 @@ function el(tag, props = {}, ...children) {
 let locked = false;
 let offline = false;
 let lastStatus = null; // the last status the server reported
-let stepsShown = 0;
-const run = { screen: null, points: [], lastStep: null, lastStepNumber: 0, hasResult: false };
+const run = { id: 0, frame: null, lastStep: null, selectedStep: null, stepCount: 0 };
 
 // --- Server calls ---------------------------------------------------------------------------
 
@@ -236,8 +235,9 @@ function renderSettings(state) {
   const task = $("field-TASK_GOAL");
   const appPackage = $("field-APP_PACKAGE");
   const packageId = $("field-APP_PACKAGE-custom");
+  const packageHelp = $("field-APP_PACKAGE-help");
   const hints = {
-    custom: "Leave blank to sign in with the supplied credentials.",
+    custom: "Leave blank to sign in.",
     login: "Optionally describe the screen that confirms sign-in.",
     "open-screen": "Name the screen to open, for example Notifications.",
     search: "Enter the search query and any result you expect.",
@@ -245,10 +245,13 @@ function renderSettings(state) {
   const updateTaskHint = () => {
     const required = skill.value === "open-screen" || skill.value === "search";
     $("field-TASK_GOAL-help").textContent = hints[skill.value] || hints.custom;
+    task.placeholder = skill.value === "custom" ? "Example: Open the Profile screen." : "";
     task.setAttribute("aria-required", String(required));
     $("goal-required").classList.toggle("hidden", !required);
     appPackage.required = skill.value === "custom" || skill.value === "login";
     packageId.required = appPackage.required;
+    packageHelp.hidden = !appPackage.required;
+    appPackage.setAttribute("aria-describedby", appPackage.required ? `${packageHelp.id} package-status` : "package-status");
     $("app-package-required").classList.toggle("hidden", !appPackage.required);
   };
   skill.addEventListener("change", updateTaskHint);
@@ -316,8 +319,7 @@ function renderField(field) {
     default:
       control = el("input", { id, type: "text", value: field.value, spellcheck: false, dataset: data });
   }
-  if (help) control.setAttribute("aria-describedby", field.name === "APP_PACKAGE"
-    ? `${help.id} package-status` : help.id);
+  if (help) control.setAttribute("aria-describedby", help.id);
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
   const requiredId = { TASK_GOAL: "goal-required", APP_PACKAGE: "app-package-required" }[field.name];
   const required = requiredId
@@ -490,10 +492,10 @@ function bindDeviceDiscovery() {
 // The status shown always comes from the event stream, which is ordered. A POST's own answer
 // can arrive after a newer status event (a stop that finishes at once), so it is not applied.
 
-let startingRun = false;
+let runRequestPending = false;
 
 async function startRun(demo) {
-  startingRun = true;
+  runRequestPending = true;
   updateButtons();
   try {
     if (!demo) {
@@ -523,17 +525,20 @@ async function startRun(demo) {
       $("banner").focus();
     }
   } finally {
-    startingRun = false;
+    runRequestPending = false;
     updateButtons();
   }
 }
 
 async function stopRun() {
-  $("stop-button").disabled = true;
+  runRequestPending = true;
+  updateButtons();
   try {
     await api("/api/stop", {});
   } catch (error) {
     if (!locked) showBanner(error.message);
+  } finally {
+    runRequestPending = false;
     updateButtons();
   }
 }
@@ -548,9 +553,11 @@ function hideBanner() {
   $("banner").classList.add("hidden");
 }
 
-function applyStatus(status, report, demo) {
-  const starting = status === "running" && lastStatus !== "running" && lastStatus !== "stopping";
-  if (starting) resetRunView();
+function applyStatus({ status, report, demo, run_id: runId }) {
+  if (runId !== run.id) {
+    resetRunView();
+    run.id = runId;
+  }
   lastStatus = status;
 
   const pill = $("status-pill");
@@ -564,7 +571,7 @@ function applyStatus(status, report, demo) {
     const summary = $("run-report");
     summary.textContent = report.message;
     summary.dataset.outcome = look;
-    if (!run.lastStepNumber) $("now-step").textContent = label;
+    if (!run.lastStep) $("now-step").textContent = label;
   } else if (status === "running") {
     hideBanner();
   }
@@ -591,53 +598,96 @@ function setOffline() {
 
 function updateButtons() {
   const busy = lastStatus === "running" || lastStatus === "stopping";
-  for (const id of ["run-button", "demo-button"]) {
-    $(id).disabled = locked || offline || busy || startingRun;
-  }
-  $("stop-button").disabled = locked || offline || lastStatus !== "running";
+  const control = $("run-control");
+  control.textContent = busy ? "Stop" : "Run";
+  control.dataset.action = busy ? "stop" : "run";
+  control.classList.toggle("primary", !busy);
+  control.setAttribute("aria-disabled", String(locked || offline || runRequestPending || lastStatus === "stopping"));
+  $("demo-button").disabled = locked || offline || busy || runRequestPending;
   for (const id of ["save-secrets", "apply-settings", "save-settings"]) $(id).disabled = locked || offline || busy;
 }
 
 // --- Live view ------------------------------------------------------------------------------
 
-function renderShot(screen, points, alt = "Device screenshot") {
+function renderShot(frame, alt) {
   const shot = el("div", { class: "shot" },
-    el("img", { src: screen.image, width: screen.width, height: screen.height, alt }));
-  points.forEach(([x, y], index) => {
-    const marker = el("div", { class: index === 0 ? "marker" : "marker end" });
-    marker.style.left = `${((x + 0.5) / screen.width) * 100}%`;
-    marker.style.top = `${((y + 0.5) / screen.height) * 100}%`;
+    el("img", { src: frame.image, width: frame.width, height: frame.height, alt }));
+  frame.points.forEach(([x, y], index) => {
+    const marker = el("div", { class: index === 0 ? "marker" : "marker end", "aria-hidden": "true" });
+    marker.style.left = `${((x + 0.5) / frame.width) * 100}%`;
+    marker.style.top = `${((y + 0.5) / frame.height) * 100}%`;
     shot.append(marker);
   });
   return shot;
 }
 
-function stepThumbnail(screen, points, step) {
+function stepThumbnail(frame, number) {
   const button = el("button", {
-    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${step}`, "aria-haspopup": "dialog",
-  }, renderShot(screen, points, ""));
-  button.addEventListener("click", () => openPreview(`Step ${step} screenshot`, screen, points));
+    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${number}`, "aria-haspopup": "dialog",
+  }, renderShot(frame, ""));
+  button.addEventListener("click", () => openPreview(`Step ${number} screenshot`, frame));
   return button;
 }
 
-function openPreview(title, screen, points) {
+function openPreview(title, frame) {
   $("preview-heading").textContent = title;
   const box = $("preview-screen");
-  box.replaceChildren(renderShot(screen, points));
+  box.replaceChildren(renderShot(frame, title));
   $("preview").showModal();
   fitScreen(box);
 }
 
-function showMainScreen(points) {
-  run.points = points;
+function viewedFrame() {
+  return run.selectedStep ? run.selectedStep.frame : run.frame;
+}
+
+function viewedScreenshotTitle() {
+  return run.selectedStep ? `Step ${run.selectedStep.action.step} screenshot` : "Device screenshot";
+}
+
+function showMainScreen() {
+  const frame = viewedFrame();
   const box = $("screen");
-  const empty = $("screen-empty");
-  empty.classList.toggle("hidden", Boolean(run.screen));
-  $("expand-screen").classList.toggle("hidden", !run.screen);
+  $("screen-empty").classList.toggle("hidden", Boolean(frame || run.selectedStep));
+  $("step-screen-empty").classList.toggle("hidden", Boolean(frame) || !run.selectedStep);
+  $("expand-screen").classList.toggle("hidden", !frame);
   box.querySelector(".shot")?.remove();
-  if (run.screen) {
-    box.append(renderShot(run.screen, points));
-    fitScreen(box);
+  const size = $("screen-size");
+  if (!frame) {
+    size.textContent = "";
+    return;
+  }
+  const device = `${frame.device[0]}×${frame.device[1]}`;
+  const model = `${frame.width}×${frame.height}`;
+  size.textContent = device === model ? device : `${device} device · ${model} model`;
+  box.append(renderShot(frame, viewedScreenshotTitle()));
+  fitScreen(box);
+}
+
+function showStepDetails() {
+  const action = (run.selectedStep ?? run.lastStep)?.action;
+  $("now-label").textContent = run.selectedStep ? "Selected step" : "Current step";
+  $("back-to-latest").classList.toggle("hidden", !run.selectedStep);
+  $("now-step").textContent = action ? `Step ${action.step} / ${action.max_steps}` : "Starting…";
+  $("now-action").textContent = action?.action ?? "";
+  $("now-note").textContent = action?.note ?? "";
+}
+
+function selectStep(step) {
+  run.selectedStep?.button.setAttribute("aria-pressed", "false");
+  run.selectedStep = step;
+  step?.button.setAttribute("aria-pressed", "true");
+  showStepDetails();
+  showMainScreen();
+}
+
+function revealScreen() {
+  const { top, bottom } = $("screen").getBoundingClientRect();
+  const headerBottom = document.querySelector(".topbar").getBoundingClientRect().bottom;
+  if (top < Math.max(0, headerBottom) || bottom > window.innerHeight) {
+    const monitor = $("monitor");
+    monitor.focus({ preventScroll: true });
+    monitor.scrollIntoView({ block: "start" });
   }
 }
 
@@ -660,59 +710,82 @@ function keepScrolledDown(container, append) {
 }
 
 function resetRunView() {
-  run.screen = null;
+  run.frame = null;
   run.lastStep = null;
-  run.lastStepNumber = 0;
-  run.hasResult = false;
-  stepsShown = 0;
+  run.selectedStep = null;
+  run.stepCount = 0;
   $("steps").replaceChildren();
   $("steps-count").textContent = "0";
   $("steps-empty").classList.remove("hidden");
-  $("screen-size").textContent = "";
-  $("now-step").textContent = "Starting…";
-  $("now-action").textContent = "";
-  $("now-note").textContent = "";
   $("run-report").textContent = "";
-  showMainScreen([]);
+  showStepDetails();
+  showMainScreen();
+}
+
+function appendStep(action, frame) {
+  const numberId = `step-${action.step}-number`;
+  const actionId = `step-${action.step}-action`;
+  const result = el("span", { class: "step-result", id: `step-${action.step}-result`, hidden: true });
+  const meta = el("span", { class: "step-meta" },
+    el("span", { class: "step-number mono", id: numberId, textContent: `Step ${action.step}` }),
+    result);
+  const command = el("span", { class: "step-action mono", id: actionId, textContent: action.action });
+  const note = action.note
+    ? el("span", { class: "step-note", id: `step-${action.step}-note`, textContent: action.note })
+    : null;
+  const button = el("button", {
+    type: "button", class: "step-select", "aria-controls": "monitor", "aria-pressed": "false",
+    "aria-labelledby": `${numberId} ${actionId}`,
+    "aria-describedby": note ? `${result.id} ${note.id}` : result.id,
+  }, command, meta, note);
+  const step = { action, frame, button, result };
+  button.addEventListener("click", () => {
+    selectStep(run.selectedStep === step ? null : step);
+    revealScreen();
+  });
+  const thumbnail = frame ? stepThumbnail(frame, action.step) : null;
+  const item = el("li", { class: "step" }, button, thumbnail);
+  keepScrolledDown($("tab-steps"), () => $("steps").append(item));
+  run.lastStep = step;
+  run.stepCount += 1;
+  $("steps-count").textContent = String(run.stepCount);
+  $("steps-empty").classList.add("hidden");
 }
 
 const handlers = {
   status(message) {
     offline = false;
-    applyStatus(message.status, message.report, message.demo);
+    applyStatus(message);
   },
   screen(message) {
-    run.screen = message;
-    const device = `${message.device[0]}×${message.device[1]}`;
-    const frame = `${message.width}×${message.height}`;
-    $("screen-size").textContent = device === frame ? device : `${device} device · ${frame} model`;
-    showMainScreen([]);
+    run.frame = { ...message, points: [] };
+    if (!run.selectedStep) showMainScreen();
   },
   action(message) {
-    $("now-step").textContent = `Step ${message.step} / ${message.max_steps}`;
-    $("now-action").textContent = message.action;
-    $("now-note").textContent = message.note;
-    showMainScreen(message.points);
-    if (message.step <= run.lastStepNumber) return; // replayed after a reconnect
+    const lastNumber = run.lastStep?.action.step ?? 0;
+    if (message.step < lastNumber) return;
 
-    const details = el("div", {},
-      el("div", { class: "step-title", textContent: `Step ${message.step}` }),
-      el("div", { class: "step-action mono", textContent: message.action }),
-      message.note ? el("div", { class: "step-note", textContent: message.note }) : null);
-    const thumbnail = run.screen ? stepThumbnail(run.screen, message.points, message.step) : null;
-    const item = el("li", { class: "step" }, details, thumbnail);
-    keepScrolledDown($("tab-steps"), () => $("steps").append(item));
-    run.lastStep = details;
-    run.lastStepNumber = message.step;
-    run.hasResult = false;
-    stepsShown += 1;
-    $("steps-count").textContent = String(stepsShown);
-    $("steps-empty").classList.add("hidden");
+    // Keep the frame stored for each step intact when subsequent events update the live view.
+    const current = run.frame;
+    const frame = current && (current.step === undefined || current.step === message.step)
+      ? { ...current, step: message.step, points: message.points }
+      : null;
+    if (frame) run.frame = frame;
+    else if (current?.points.length) run.frame = { ...current, points: [] };
+    if (message.step > lastNumber) appendStep(message, frame); // the latest action can replay on reconnect
+    if (!run.selectedStep) {
+      showStepDetails();
+      showMainScreen();
+    }
   },
   result(message) {
-    if (!run.lastStep || run.hasResult || message.step !== run.lastStepNumber) return;
-    run.lastStep.append(el("div", { class: `step-result ${message.is_error ? "bad" : ""}`, textContent: message.summary }));
-    run.hasResult = true;
+    const step = run.lastStep;
+    if (!step || !step.result.hidden || message.step !== step.action.step) return;
+    keepScrolledDown($("tab-steps"), () => {
+      step.result.classList.toggle("bad", message.is_error);
+      step.result.textContent = message.summary;
+      step.result.hidden = false;
+    });
   },
   log(message) {
     const line = el("div", { class: `log-line ${message.level}` },
@@ -759,7 +832,7 @@ async function refreshState() {
   $("version").textContent = `v${state.version}`;
   renderSecrets(state);
   renderSettings(state);
-  applyStatus(state.status, state.report, state.demo);
+  applyStatus(state);
   return state;
 }
 
@@ -797,11 +870,20 @@ function init() {
   $("save-secrets").addEventListener("click", saveSecrets);
   $("apply-settings").addEventListener("click", () => applySettings(false));
   $("save-settings").addEventListener("click", () => applySettings(true));
-  $("run-button").addEventListener("click", () => startRun(false));
+  const runControl = $("run-control");
+  runControl.addEventListener("click", () => {
+    if (runControl.getAttribute("aria-disabled") === "true") return;
+    if (lastStatus === "running") stopRun();
+    else startRun(false);
+  });
   $("demo-button").addEventListener("click", () => startRun(true));
-  $("stop-button").addEventListener("click", stopRun);
   $("expand-screen").addEventListener("click", () => {
-    if (run.screen) openPreview("Device screenshot", run.screen, run.points);
+    const frame = viewedFrame();
+    if (frame) openPreview(viewedScreenshotTitle(), frame);
+  });
+  $("back-to-latest").addEventListener("click", () => {
+    selectStep(null);
+    $("monitor").focus({ preventScroll: true });
   });
   $("close-preview").addEventListener("click", () => $("preview").close());
   $("preview").addEventListener("close", () => $("preview-screen").replaceChildren());

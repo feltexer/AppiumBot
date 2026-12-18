@@ -514,6 +514,7 @@ class PanelState:
         self._list_packages = list_packages
         self._task: asyncio.Task[None] | None = None
         self.status = "idle"  # idle | running | stopping | finished
+        self.run_id = 0
         self.demo = False
         self.report: dict[str, Any] | None = None
 
@@ -551,6 +552,7 @@ class PanelState:
         return {
             "version": __version__,
             "status": self.status,
+            "run_id": self.run_id,
             "demo": self.demo,
             "report": self.report,
             "env_file": str(self.env_file),
@@ -702,6 +704,7 @@ class PanelState:
 
     def _start(self, runner: Callable[[EventSink], Awaitable[RunReport]], *, demo: bool) -> None:
         self.hub.clear_run()
+        self.run_id += 1
         self.report = None
         self.demo = demo
         self._set_status("running")
@@ -747,7 +750,13 @@ class PanelState:
     def _set_status(self, status: str) -> None:
         self.status = status
         self.hub.publish(
-            {"kind": "status", "status": status, "report": self.report, "demo": self.demo}
+            {
+                "kind": "status",
+                "status": status,
+                "run_id": self.run_id,
+                "report": self.report,
+                "demo": self.demo,
+            }
         )
 
     async def shutdown(self) -> None:
