@@ -287,13 +287,32 @@ button.stop-button:hover:not(:disabled) { border-color: var(--error); background
 
 .group + .group { margin-top: 16px; }
 .field + .field { margin-top: 13px; }
-.field > label { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 650; }
+.field > label, .custom-setting > label { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 650; }
+.custom-setting { margin-top: 8px; }
 .field-required { margin-left: 7px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .field.bool > label, .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .field.bool input, .check input { flex: none; margin: 0; }
 .field-help { margin-top: 5px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#field-APP_PACKAGE-custom, #field-ADB_PATH-custom, #field-BOT_MODEL-custom { font-family: var(--mono); }
+#package-status:empty { display: none; }
+
+.select-control { position: relative; min-width: 0; }
+.select-control select { display: block; appearance: none; padding-inline-end: 32px; }
+.select-control::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 13px;
+  width: 7px;
+  height: 7px;
+  transform: translateY(-70%) rotate(45deg);
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  border-radius: 1px;
+  pointer-events: none;
+}
 .device-row, .secret-row { display: flex; gap: 6px; }
-.device-row select, .secret-row input { flex: 1; min-width: 0; }
+.device-row .select-control, .secret-row input { flex: 1; min-width: 0; }
 .device-status { display: flex; align-items: baseline; gap: 6px; min-height: 1.5em; }
 .device-status::before { align-self: flex-start; margin-top: .5em; }
 .device-status.warn { color: var(--error); }

@@ -17,6 +17,7 @@ from dotenv import dotenv_values
 from starlette.testclient import TestClient
 
 from tests.helpers import blank_png
+from vision_android_agent.adb import AdbError
 from vision_android_agent.config import SENSITIVE_ENV, Settings
 from vision_android_agent.orchestrator import ActionEvent, EventSink, ScreenEvent
 from vision_android_agent.panel import (
@@ -121,6 +122,7 @@ def wait_for_status(client: TestClient, status: str) -> dict[str, Any]:
 def test_the_api_is_locked_until_the_link_is_opened(make_state: Callable[..., PanelState]) -> None:
     with open_panel(make_state(), unlock=False) as client:
         assert client.get("/api/state").status_code == 401
+        assert client.get("/api/packages?serial=emulator-5554").status_code == 401
         assert client.get("/").status_code == 200  # the page itself holds nothing
 
         wrong = client.get("/?token=guess", follow_redirects=False)
@@ -347,6 +349,9 @@ def test_the_form_describes_every_setting(make_state: Callable[..., PanelState])
     assert form["BOT_EFFORT"]["options"] == ["low", "medium", "high", "xhigh", "max"]
     assert form["BOT_FALLBACKS"]["default"] == "true"
     assert form["ADB_SERIAL"]["kind"] == "device"
+    assert form["BOT_MODEL"]["kind"] == "choice"
+    assert form["BOT_MODEL"]["default"] in form["BOT_MODEL"]["options"]
+    assert form["APP_PACKAGE"]["kind"] == "choice"
 
 
 def test_every_setting_has_a_form_field() -> None:
@@ -373,6 +378,38 @@ def test_devices_come_from_adb(make_state: Callable[..., PanelState]) -> None:
         ],
         "error": None,
     }
+
+
+def test_installed_apps_come_from_the_selected_device(
+    make_state: Callable[..., PanelState],
+) -> None:
+    async def lister(settings: Settings, serial: str) -> list[str]:
+        assert settings.adb_path == "/opt/adb"
+        assert settings.adb_timeout_sec == 9
+        assert serial == "192.0.2.10:5555"
+        return ["com.android.settings", "com.example.demo"]
+
+    os.environ.update(ADB_PATH="/opt/adb", ADB_TIMEOUT_SEC="9", TASK_SKILL="search")
+    with open_panel(make_state(list_packages=lister)) as client:
+        assert client.get("/api/packages").status_code == 400
+        response = client.get("/api/packages", params={"serial": "192.0.2.10:5555"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "packages": ["com.android.settings", "com.example.demo"],
+        "error": None,
+    }
+
+
+def test_app_discovery_errors_are_redacted(make_state: Callable[..., PanelState]) -> None:
+    async def lister(_settings: Settings, _serial: str) -> list[str]:
+        raise AdbError(f"Device disconnected: {API_KEY}")
+
+    os.environ["ANTHROPIC_API_KEY"] = API_KEY
+    with open_panel(make_state(list_packages=lister)) as client:
+        data = client.get("/api/packages?serial=emulator-5554").json()
+
+    assert data == {"packages": [], "error": "Device disconnected: <redacted>"}
 
 
 # --- Runs -------------------------------------------------------------------------------------

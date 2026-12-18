@@ -16,6 +16,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _FOCUS_RE = re.compile(r"\s([A-Za-z][\w.]*)/[\w.$]+")
 _KEYCODE_RE = re.compile(r"KEYCODE_[A-Z0-9_]+")
+_PACKAGE_RE = re.compile(r"package:([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)")
 
 
 class AdbError(RuntimeError):
@@ -106,6 +107,14 @@ class AdbEngine:
             if len(parts) == 2 and not line.startswith(("List of", "*")):
                 found.append((parts[0], parts[1]))
         return found
+
+    async def installed_packages(self) -> list[str]:
+        output = await self._shell("pm list packages")
+        return sorted({
+            match.group(1)
+            for line in output.splitlines()
+            if (match := _PACKAGE_RE.fullmatch(line.strip()))
+        })
 
     async def ensure_device(self) -> None:
         state = (await self._run("get-state")).decode().strip()

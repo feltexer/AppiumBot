@@ -144,6 +144,17 @@ async def test_devices_lists_every_device_without_the_serial() -> None:
     assert adb.unscoped == [("devices",)]
 
 
+async def test_installed_apps_are_unique_and_queried_on_the_selected_device() -> None:
+    adb = RecordingAdb(
+        b"package:com.example.demo\r\npackage:android\r\n"
+        b"adb warning\r\npackage:com.example.demo\r\n"
+    )
+
+    assert await adb.installed_packages() == ["android", "com.example.demo"]
+    assert adb.runs == [(("shell", "pm list packages"), None, False)]
+    assert not adb.unscoped
+
+
 def test_adb_never_inherits_the_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_PASSWORD", "hunter22")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")

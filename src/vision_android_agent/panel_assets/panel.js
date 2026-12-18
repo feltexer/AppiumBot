@@ -11,6 +11,18 @@ const SKILL_LABELS = {
   "open-screen": "Open a screen",
   search: "Search in app",
 };
+const MODEL_LABELS = {
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-fable-5-2": "Claude Fable 5.2",
+};
+const CUSTOM_CHOICE = "__custom__";
+const CUSTOM_LABELS = {
+  BOT_MODEL: ["Enter a model ID…", "Claude model ID"],
+  APP_PACKAGE: ["Enter a package ID…", "Android package ID"],
+  ADB_PATH: ["Use a custom path…", "ADB executable path"],
+};
 
 const themeRoot = document.documentElement;
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -211,10 +223,10 @@ function renderSettings(state) {
     groups.get(field.group).push(field);
   }
   for (const [group, fields] of groups) {
-    const collapsible = group === "Advanced" || group === "Model";
+    const collapsible = group === "Advanced" || group === "Model options";
     const container = collapsible
       ? el("details", { class: "group", dataset: { group }, open: expandedGroups.has(group) },
-        el("summary", { textContent: `${group} settings` }))
+        el("summary", { textContent: group === "Advanced" ? "Advanced settings" : group }))
       : el("div", { class: "group" });
     for (const field of fields) container.append(renderField(field));
     box.append(container);
@@ -222,6 +234,7 @@ function renderSettings(state) {
   const skill = $("field-TASK_SKILL");
   const task = $("field-TASK_GOAL");
   const appPackage = $("field-APP_PACKAGE");
+  const packageId = $("field-APP_PACKAGE-custom");
   const hints = {
     custom: "Leave blank to sign in with the supplied credentials.",
     login: "Optionally describe the screen that confirms sign-in.",
@@ -234,12 +247,13 @@ function renderSettings(state) {
     task.setAttribute("aria-required", String(required));
     $("goal-required").classList.toggle("hidden", !required);
     appPackage.required = skill.value === "custom" || skill.value === "login";
+    packageId.required = appPackage.required;
     $("app-package-required").classList.toggle("hidden", !appPackage.required);
   };
   skill.addEventListener("change", updateTaskHint);
   updateTaskHint();
   $("env-file").textContent = state.env_file;
-  loadDevices();
+  bindDeviceDiscovery();
 }
 
 function renderField(field) {
@@ -276,6 +290,12 @@ function renderField(field) {
         control.append(el("option", { value: option, textContent: label }));
         if (option.toLowerCase() === wanted) control.value = option;
       }
+      wrapper = el("div", { class: "select-control" }, control);
+      break;
+    }
+    case "choice": {
+      control = el("select", { id, dataset: data });
+      wrapper = renderChoice(control, field);
       break;
     }
     case "device": {
@@ -285,16 +305,18 @@ function renderField(field) {
         id: "refresh-devices", type: "button", class: "ghost small", textContent: "Refresh",
         "aria-label": "Refresh devices",
       });
-      refresh.addEventListener("click", loadDevices);
       const status = el("p", { id: "device-status", class: "field-help device-status", role: "status" });
       control.setAttribute("aria-describedby", status.id);
-      wrapper = el("div", {}, el("div", { class: "device-row" }, control, refresh), status);
+      wrapper = el("div", {},
+        el("div", { class: "device-row" }, el("div", { class: "select-control" }, control), refresh),
+        status);
       break;
     }
     default:
       control = el("input", { id, type: "text", value: field.value, spellcheck: false, dataset: data });
   }
-  if (help) control.setAttribute("aria-describedby", help.id);
+  if (help) control.setAttribute("aria-describedby", field.name === "APP_PACKAGE"
+    ? `${help.id} package-status` : help.id);
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
   const requiredId = { TASK_GOAL: "goal-required", APP_PACKAGE: "app-package-required" }[field.name];
   const required = requiredId
@@ -304,16 +326,57 @@ function renderField(field) {
     el("label", { htmlFor: id, title: field.name }, field.label, required), wrapper || control, help);
 }
 
+function renderChoice(select, field) {
+  const [customLabel, inputLabel] = CUSTOM_LABELS[field.name];
+  const value = field.value.trim() || field.default;
+  const isPackage = field.name === "APP_PACKAGE";
+  if (isPackage) {
+    select.append(el("option", { value: "", textContent: "Choose an installed app" }));
+    if (value) select.append(el("option", { value, textContent: value }));
+  } else {
+    for (const option of new Set([field.default, ...field.options])) {
+      const label = field.name === "ADB_PATH" ? "Find adb on PATH" : MODEL_LABELS[option] || option;
+      select.append(el("option", {
+        value: option, textContent: option === field.default ? `${label} (default)` : label,
+      }));
+    }
+  }
+  select.value = value;
+  const useCustom = select.selectedIndex < 0;
+  select.append(el("option", { value: CUSTOM_CHOICE, textContent: customLabel }));
+  if (useCustom) select.value = CUSTOM_CHOICE;
+
+  const input = el("input", {
+    id: `${select.id}-custom`, type: "text", spellcheck: false,
+    value: useCustom ? field.value : "", disabled: !useCustom,
+  });
+  const custom = el("div", { class: "custom-setting", hidden: !useCustom },
+    el("label", { htmlFor: input.id, textContent: inputLabel }), input);
+  select.addEventListener("change", () => {
+    custom.hidden = select.value !== CUSTOM_CHOICE;
+    input.disabled = custom.hidden;
+    if (!custom.hidden) input.focus();
+  });
+  return el("div", {}, el("div", { class: "select-control" }, select), custom,
+    isPackage ? el("p", { id: "package-status", class: "field-help", role: "status" }) : null);
+}
+
+function settingInput(control) {
+  return control.dataset.kind === "choice" && control.value === CUSTOM_CHOICE
+    ? $(`${control.id}-custom`) : control;
+}
+
 function collectSettings() {
   const values = {};
   for (const control of document.querySelectorAll("#settings [data-name]")) {
     const { name, kind, original, default: fallback } = control.dataset;
-    let value = kind === "bool" ? (control.checked ? "true" : "false") : control.value;
+    let value = kind === "bool" ? (control.checked ? "true" : "false") : settingInput(control).value;
     // A field left at its default stays unset, so .env does not fill up with defaults.
     if (original === "" && (kind === "bool" || kind === "select")) {
       const same = kind === "bool" ? isTrue(value) === isTrue(fallback) : value.toLowerCase() === fallback.toLowerCase();
       if (same) value = "";
     }
+    if (original === "" && kind === "choice" && value === fallback) value = "";
     values[name] = value;
   }
   return values;
@@ -343,30 +406,82 @@ function fillDevices(select, devices, current) {
   select.value = current || "";
 }
 
-async function loadDevices() {
+function fillPackages(select, packages) {
+  const current = select.value;
+  const empty = select.options[0];
+  const manual = select.options[select.options.length - 1];
+  const options = packages.map((value) => el("option", { value, textContent: value }));
+  if (current && current !== CUSTOM_CHOICE && !packages.includes(current)) {
+    options.push(el("option", { value: current, textContent: `${current} (not listed)` }));
+  }
+  select.replaceChildren(empty, ...options, manual);
+  select.value = current;
+}
+
+function bindDeviceDiscovery() {
   const select = $("field-ADB_SERIAL");
   const refresh = $("refresh-devices");
   const status = $("device-status");
-  if (refresh.getAttribute("aria-disabled") === "true") return;
-  refresh.setAttribute("aria-disabled", "true");
-  status.className = "field-help device-status";
-  status.textContent = "Checking for devices…";
-  try {
-    const data = await api("/api/devices");
-    if (data.error) throw new Error(data.error);
-    fillDevices(select, data.devices, select.value);
-    const ready = data.devices.filter((device) => device.state === "device").length;
-    status.classList.add(ready ? "ok" : "warn");
-    if (ready) status.textContent = ready === 1 ? "1 device ready" : `${ready} devices ready`;
-    else status.textContent = data.devices.length ? "No devices ready. Check USB debugging." : "No Android devices found.";
-  } catch (error) {
-    if (!locked) {
-      status.classList.add("warn");
-      status.textContent = `Device check failed. ${error.message}`;
+  const packages = $("field-APP_PACKAGE");
+  const packageStatus = $("package-status");
+  let devices = [];
+  let packageRequest = 0;
+
+  async function loadPackages() {
+    const request = ++packageRequest;
+    const device = select.value
+      ? devices.find(({ serial }) => serial === select.value)
+      : devices.length === 1 ? devices[0] : null;
+    fillPackages(packages, []);
+    if (device?.state !== "device") {
+      packageStatus.textContent = devices.some(({ state }) => state === "device")
+        ? "Select a ready device to see its apps."
+        : "Connect an Android device to see its apps.";
+      return;
     }
-  } finally {
-    refresh.removeAttribute("aria-disabled");
+    packageStatus.textContent = "Loading installed apps…";
+    try {
+      const data = await api(`/api/packages?${new URLSearchParams({ serial: device.serial })}`);
+      if (request !== packageRequest || !packages.isConnected) return;
+      if (data.error) throw new Error(data.error);
+      fillPackages(packages, data.packages);
+      packageStatus.textContent = data.packages.length ? "" : "No installed apps found.";
+    } catch (error) {
+      if (request !== packageRequest || !packages.isConnected || locked) return;
+      packageStatus.textContent = `App list unavailable. ${error.message}`;
+    }
   }
+
+  async function loadDevices() {
+    if (refresh.getAttribute("aria-disabled") === "true") return;
+    refresh.setAttribute("aria-disabled", "true");
+    status.className = "field-help device-status";
+    status.textContent = "Checking for devices…";
+    try {
+      const data = await api("/api/devices");
+      if (data.error) throw new Error(data.error);
+      devices = data.devices;
+      fillDevices(select, devices, select.value);
+      const ready = devices.filter((device) => device.state === "device").length;
+      status.classList.add(ready ? "ok" : "warn");
+      if (ready) status.textContent = ready === 1 ? "1 device ready" : `${ready} devices ready`;
+      else status.textContent = devices.length ? "No devices ready. Check USB debugging." : "No Android devices found.";
+    } catch (error) {
+      devices = [];
+      fillDevices(select, devices, select.value);
+      if (!locked) {
+        status.classList.add("warn");
+        status.textContent = `Device check failed. ${error.message}`;
+      }
+    } finally {
+      refresh.removeAttribute("aria-disabled");
+    }
+    if (select.isConnected && !locked) loadPackages();
+  }
+
+  refresh.addEventListener("click", loadDevices);
+  select.addEventListener("change", loadPackages);
+  loadDevices();
 }
 
 // --- Run control ----------------------------------------------------------------------------
@@ -382,10 +497,11 @@ async function startRun(demo) {
   try {
     if (!demo) {
       const appPackage = $("field-APP_PACKAGE");
-      if (appPackage.required && !appPackage.value.trim()) {
+      const input = settingInput(appPackage);
+      if (appPackage.required && !input.value.trim()) {
         $("settings-tab").click();
-        say("settings-msg", "Enter the target app package before starting this skill.", "bad");
-        appPackage.focus();
+        say("settings-msg", "Choose a target app before starting this skill.", "bad");
+        input.focus();
         return;
       }
       if (!(await applySettings(false, false))) {

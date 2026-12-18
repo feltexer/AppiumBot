@@ -31,7 +31,12 @@ def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
     frame = encode_frame(blank_png(320, 640), 640)
 
     async def devices(_settings: Settings) -> list[tuple[str, str]]:
-        return [("playwright-device", "device")]
+        return [("playwright-device", "device"), ("other-device", "device")]
+
+    async def packages(_settings: Settings, serial: str) -> list[str]:
+        if serial == "playwright-device":
+            return ["com.android.settings", "com.example.shop"]
+        return ["com.example.other"]
 
     async def runner(settings: Settings, sink: EventSink) -> RunReport:
         sink(ScreenEvent(frame))
@@ -44,9 +49,16 @@ def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
         await finish.wait()
         return RunReport(EXIT_SUCCESS, "Demo run completed")
 
-    state = PanelState(env_file=env_file, store=MemoryStore(), runner=runner, list_devices=devices)
+    state = PanelState(
+        env_file=env_file,
+        store=MemoryStore(),
+        runner=runner,
+        list_devices=devices,
+        list_packages=packages,
+    )
     state.values["TASK_SKILL"] = "search"
     state.values["TASK_GOAL"] = "Search Android Settings for font size."
+    state.values["BOT_MODEL"] = "my-pinned-claude-model"
     return state
 
 
@@ -99,12 +111,66 @@ async def check_panel(
 
     skill = page.get_by_label("Skill", exact=True)
     await expect(skill).to_be_visible()
-    package = page.get_by_role("textbox", name="App package", exact=True)
+    device = page.get_by_role("combobox", name="Device", exact=True)
+    package = page.get_by_role("combobox", name="Target app", exact=True)
+    model = page.get_by_role("combobox", name="Model", exact=True)
+    model_id = page.get_by_role("textbox", name="Claude model ID", exact=True)
+    if not stop:
+        await expect(model_id).to_have_value("my-pinned-claude-model")
+    await model.select_option(label="Claude Sonnet 5.5 (default)")
+    await expect(model_id).to_be_hidden()
+    await model.press("ArrowDown")
+    await expect(model).to_have_value("claude-haiku-5-5")
+    await model.select_option(label="Enter a model ID…")
+    await model_id.fill("my-other-claude-model")
+    await page.get_by_role("button", name="Save to .env").click()
+    await expect(page.locator("#settings-msg")).to_have_text("Saved to .env")
+    await expect(model_id).to_have_value("my-other-claude-model")
+    await page.reload()
+    await expect(model_id).to_have_value("my-other-claude-model")
+    await model.select_option(label="Claude Sonnet 5.5 (default)")
+    await expect(model_id).to_be_hidden()
+
+    await page.get_by_text("Advanced settings", exact=True).click()
+    adb = page.get_by_role("combobox", name="ADB executable", exact=True)
+    await expect(adb).to_have_value("adb")
+    await adb.select_option(label="Use a custom path…")
+    await expect(page.get_by_role("textbox", name="ADB executable path")).to_be_focused()
+    await adb.select_option(label="Find adb on PATH (default)")
+    await page.get_by_text("Advanced settings", exact=True).click()
+
+    await expect(page.get_by_role("option", name="playwright-device")).to_have_count(1)
+    await device.select_option("")
+    await expect(page.locator("#package-status")).to_have_text(
+        "Select a ready device to see its apps."
+    )
+    await package.select_option("")
     await skill.select_option("login")
     await expect(package).to_have_attribute("required")
     await page.get_by_role("button", name="Run", exact=True).click()
     await expect(package).to_be_focused()
-    await expect(page.get_by_role("option", name="playwright-device")).to_have_count(1)
+
+    await device.select_option("playwright-device")
+    await package.select_option("com.android.settings")
+    await device.select_option("other-device")
+    await expect(package.locator("option", has_text="com.example.other")).to_have_count(1)
+    await expect(package.locator("option", has_text="com.example.shop")).to_have_count(0)
+    await expect(package).to_have_value("com.android.settings")
+    await page.get_by_role("button", name="Refresh devices").click()
+    await expect(package.locator("option", has_text="com.example.other")).to_have_count(1)
+    await package.select_option(label="Enter a package ID…")
+    await expect(page.get_by_role("textbox", name="Android package ID")).to_be_focused()
+    await page.get_by_role("button", name="Run", exact=True).click()
+    await expect(page.get_by_role("textbox", name="Android package ID")).to_be_focused()
+    await page.get_by_role("textbox", name="Android package ID").fill("com.example.manual")
+    await page.get_by_role("button", name="Apply", exact=True).click()
+    await expect(page.locator("#settings-msg")).to_have_text("Applied")
+    await expect(package).to_have_value("com.example.manual")
+    await package.select_option("com.example.other")
+    if screenshots is not None:
+        await page.evaluate("window.scrollTo(0, 0)")
+        name = "choices-narrow.png" if stop else "choices-desktop.png"
+        await page.screenshot(path=screenshots / name)
     await skill.select_option("search")
     await expect(package).not_to_have_attribute("required")
     await page.locator("#field-TASK_GOAL").fill("Search for blue shoes")

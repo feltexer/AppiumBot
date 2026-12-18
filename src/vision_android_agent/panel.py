@@ -101,6 +101,12 @@ PANEL_SECRETS: dict[str, str] = {
     "ANTHROPIC_API_KEY": "Not needed after `ant auth login`.",
     **{env: f"Typed where the model asks for {ph}." for ph, env in SECRET_PLACEHOLDERS.items()},
 }
+MODEL_OPTIONS = (
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-5-5",
+    "claude-fable-5-2",
+)
 SECRET_LABELS = {
     "ANTHROPIC_API_KEY": "Anthropic API key",
     "APP_LOGIN": "App login",
@@ -127,7 +133,7 @@ class Field:
     attr: str
     label: str
     group: str
-    kind: str = "text"  # text | textarea | number | bool | select | device
+    kind: str = "text"  # text | textarea | number | bool | select | choice | device
     options: tuple[str, ...] = ()
     help: str = ""
 
@@ -135,26 +141,29 @@ class Field:
 FIELDS: tuple[Field, ...] = (
     Field("TASK_SKILL", "task_skill", "Skill", "Task", "select", TASK_SKILLS),
     Field("TASK_GOAL", "task_goal", "Goal", "Task", "textarea"),
+    Field("ADB_SERIAL", "adb_serial", "Device", "Device", "device"),
     Field(
         "APP_PACKAGE",
         "app_package",
-        "App package",
-        "Task",
-        help="Required for Custom task and Sign in. Credential input checks the focused app.",
+        "Target app",
+        "Device",
+        "choice",
+        help="Choose which app may receive saved credentials.",
     ),
-    Field("ADB_SERIAL", "adb_serial", "Device", "Device", "device"),
-    Field("BOT_MODEL", "claude_model", "Model", "Model"),
-    Field("BOT_EFFORT", "claude_effort", "Effort", "Model", "select", EFFORT_LEVELS),
-    Field("BOT_MAX_TOKENS", "claude_max_tokens", "Max tokens per answer", "Model", "number"),
+    Field("BOT_MODEL", "claude_model", "Model", "Model", "choice", MODEL_OPTIONS),
+    Field("BOT_EFFORT", "claude_effort", "Effort", "Model options", "select", EFFORT_LEVELS),
+    Field(
+        "BOT_MAX_TOKENS", "claude_max_tokens", "Max tokens per answer", "Model options", "number"
+    ),
     Field(
         "BOT_FALLBACKS",
         "claude_fallbacks",
         "Server-side fallbacks",
-        "Model",
+        "Model options",
         "bool",
         help="Retry on a fallback model when a safety classifier declines.",
     ),
-    Field("ADB_PATH", "adb_path", "ADB executable", "Advanced"),
+    Field("ADB_PATH", "adb_path", "ADB executable", "Advanced", "choice"),
     Field("ADB_TIMEOUT_SEC", "adb_timeout_sec", "ADB command timeout, s", "Advanced", "number"),
     Field("MAX_STEPS", "max_steps", "Step limit", "Advanced", "number"),
     Field(
@@ -451,6 +460,7 @@ class HubLogHandler(logging.Handler):
 
 Runner = Callable[[Settings, EventSink], Awaitable[RunReport]]
 DeviceLister = Callable[[Settings], Awaitable[list[tuple[str, str]]]]
+PackageLister = Callable[[Settings, str], Awaitable[list[str]]]
 Handler = Callable[[Request], Awaitable[Response]]
 
 
@@ -460,6 +470,10 @@ async def _run_for_real(settings: Settings, sink: EventSink) -> RunReport:
 
 async def _list_devices(settings: Settings) -> list[tuple[str, str]]:
     return await AdbEngine(settings.adb_path, None, settings.adb_timeout_sec).devices()
+
+
+async def _list_packages(settings: Settings, serial: str) -> list[str]:
+    return await AdbEngine(settings.adb_path, serial, settings.adb_timeout_sec).installed_packages()
 
 
 def clean_secret(name: str, raw: str) -> str:
@@ -488,6 +502,7 @@ class PanelState:
         store: SecretStore,
         runner: Runner = _run_for_real,
         list_devices: DeviceLister = _list_devices,
+        list_packages: PackageLister = _list_packages,
         token: str | None = None,
     ) -> None:
         self.env_file = env_file
@@ -496,6 +511,7 @@ class PanelState:
         self.hub = EventHub()
         self._runner = runner
         self._list_devices = list_devices
+        self._list_packages = list_packages
         self._task: asyncio.Task[None] | None = None
         self.status = "idle"  # idle | running | stopping | finished
         self.demo = False
@@ -638,16 +654,34 @@ class PanelState:
             elif f.name in present:
                 unset_key(self.env_file, f.name)
 
+    def _discovery_settings(self) -> Settings:
+        # Discovery also works while a required task description is still empty.
+        names = ("ADB_PATH", "ADB_TIMEOUT_SEC")
+        try:
+            return Settings.from_mapping({name: self.values[name] for name in names})
+        except ConfigError:
+            return Settings.from_mapping({"ADB_PATH": self.values["ADB_PATH"]})
+
     async def devices(self) -> dict[str, Any]:
         try:
-            settings = Settings.from_mapping(self.values)
-        except ConfigError:
-            settings = Settings.from_mapping({"ADB_PATH": self.values.get("ADB_PATH", "")})
-        try:
-            found = await self._list_devices(settings)
+            found = await self._list_devices(self._discovery_settings())
         except AdbError as exc:
             return {"devices": [], "error": str(exc)}
         return {"devices": [{"serial": s, "state": st} for s, st in found], "error": None}
+
+    async def packages(self, serial: str) -> dict[str, Any]:
+        if not serial or len(serial) > MAX_SETTING_LEN or any(
+            char.isspace() or char == "\0" for char in serial
+        ):
+            raise PanelError("Choose a device to list its apps")
+        try:
+            found = await self._list_packages(self._discovery_settings(), serial)
+        except AdbError as exc:
+            return {"packages": [], "error": SecretGuard.redact(str(exc))}
+        return {
+            "packages": [package for package in found if SecretGuard.redact(package) == package],
+            "error": None,
+        }
 
     def start_run(self) -> None:
         self._refuse_while_running()
@@ -846,6 +880,9 @@ def create_app(state: PanelState, port: int) -> Starlette:
     async def get_devices(request: Request) -> Response:
         return JSONResponse(await state.devices())
 
+    async def get_packages(request: Request) -> Response:
+        return JSONResponse(await state.packages(request.query_params.get("serial", "")))
+
     async def post_run(request: Request) -> Response:
         await _json_object(request)
         state.start_run()
@@ -887,6 +924,7 @@ def create_app(state: PanelState, port: int) -> Starlette:
             Route("/api/secrets/forget", api(post_forget, mutate=True), methods=["POST"]),
             Route("/api/settings", api(post_settings, mutate=True), methods=["POST"]),
             Route("/api/devices", api(get_devices)),
+            Route("/api/packages", api(get_packages)),
             Route("/api/run", api(post_run, mutate=True), methods=["POST"]),
             Route("/api/demo", api(post_demo, mutate=True), methods=["POST"]),
             Route("/api/stop", api(post_stop, mutate=True), methods=["POST"]),
