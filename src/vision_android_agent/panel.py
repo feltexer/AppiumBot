@@ -27,6 +27,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
@@ -44,6 +45,7 @@ from vision_android_agent.config import (
     Settings,
     missing_secrets,
 )
+from vision_android_agent.demo import replay_demo
 from vision_android_agent.guard import SecretGuard
 from vision_android_agent.orchestrator import (
     ActionEvent,
@@ -138,7 +140,7 @@ FIELDS: tuple[Field, ...] = (
         "app_package",
         "App package",
         "Task",
-        help="Credentials are typed only while this app has the focus.",
+        help="Required for Custom task and Sign in. Credential input checks the focused app.",
     ),
     Field("ADB_SERIAL", "adb_serial", "Device", "Device", "device"),
     Field("BOT_MODEL", "claude_model", "Model", "Model"),
@@ -496,6 +498,7 @@ class PanelState:
         self._list_devices = list_devices
         self._task: asyncio.Task[None] | None = None
         self.status = "idle"  # idle | running | stopping | finished
+        self.demo = False
         self.report: dict[str, Any] | None = None
 
         self.values = {f.name: os.environ.get(f.name, "") for f in FIELDS}
@@ -532,6 +535,7 @@ class PanelState:
         return {
             "version": __version__,
             "status": self.status,
+            "demo": self.demo,
             "report": self.report,
             "env_file": str(self.env_file),
             "keyring": {"available": self.store.available, "name": self.store.description},
@@ -649,31 +653,50 @@ class PanelState:
         self._refuse_while_running()
         try:
             settings = Settings.from_mapping(self.values)
+            settings.validate_for_run()
         except ConfigError as exc:
             raise PanelError(str(exc)) from None
         if settings.credentials_enabled and (missing := missing_secrets()):
             raise PanelError(f"set these credentials first: {', '.join(missing)}")
 
         logging.getLogger().setLevel(settings.log_level)
+        self._start(partial(self._runner, settings), demo=False)
+
+    def start_demo(self) -> None:
+        self._refuse_while_running()
+        self._start(replay_demo, demo=True)
+
+    def _start(self, runner: Callable[[EventSink], Awaitable[RunReport]], *, demo: bool) -> None:
         self.hub.clear_run()
         self.report = None
+        self.demo = demo
         self._set_status("running")
-        self._task = asyncio.create_task(self._run(settings))
+        self._task = asyncio.create_task(self._run(runner))
+        self._task.add_done_callback(self._finish_early_stop)
 
-    async def _run(self, settings: Settings) -> None:
-        log.info("Run started from the control panel")
+    async def _run(self, runner: Callable[[EventSink], Awaitable[RunReport]]) -> None:
+        log.info("%s started from the control panel", "Demo replay" if self.demo else "Run")
         try:
-            report = await self._runner(settings, self.hub.publish_run_event)
-            stopped = False
+            report = await runner(self.hub.publish_run_event)
         except asyncio.CancelledError:
             # We are the only ones who cancel this task: the device was cleaned up on the way.
-            report = RunReport(EXIT_NOT_COMPLETED, "Stopped from the control panel")
-            stopped = True
-            log.info("%s", report.message)
+            self._finish_stopped()
+            return
         except Exception as exc:
             log.exception("The run crashed")
             report = RunReport(EXIT_NOT_COMPLETED, f"Internal error: {type(exc).__name__}")
-            stopped = False
+        self._finish(report, stopped=False)
+
+    def _finish_early_stop(self, task: asyncio.Task[None]) -> None:
+        if task is self._task and task.cancelled():
+            self._finish_stopped()
+
+    def _finish_stopped(self) -> None:
+        message = "Demo replay stopped" if self.demo else "Stopped from the control panel"
+        log.info("%s", message)
+        self._finish(RunReport(EXIT_NOT_COMPLETED, message), stopped=True)
+
+    def _finish(self, report: RunReport, *, stopped: bool) -> None:
         self.report = {
             "exit_code": report.exit_code,
             "message": SecretGuard.redact(report.message),
@@ -683,18 +706,20 @@ class PanelState:
         self._set_status("finished")
 
     def stop_run(self) -> None:
-        if self._task is not None and not self._task.done():
+        if self._task is not None and not self._task.done() and self.status == "running":
             self._set_status("stopping")
             self._task.cancel()
 
     def _set_status(self, status: str) -> None:
         self.status = status
-        self.hub.publish({"kind": "status", "status": status, "report": self.report})
+        self.hub.publish(
+            {"kind": "status", "status": status, "report": self.report, "demo": self.demo}
+        )
 
     async def shutdown(self) -> None:
         self.hub.close()
         if self._task is not None and not self._task.done():
-            self._task.cancel()
+            self.stop_run()
             await asyncio.gather(self._task, return_exceptions=True)
 
 
@@ -826,6 +851,11 @@ def create_app(state: PanelState, port: int) -> Starlette:
         state.start_run()
         return JSONResponse({"state": state.snapshot()}, 202)
 
+    async def post_demo(request: Request) -> Response:
+        await _json_object(request)
+        state.start_demo()
+        return JSONResponse({"state": state.snapshot()}, 202)
+
     async def post_stop(request: Request) -> Response:
         await _json_object(request)
         state.stop_run()
@@ -858,6 +888,7 @@ def create_app(state: PanelState, port: int) -> Starlette:
             Route("/api/settings", api(post_settings, mutate=True), methods=["POST"]),
             Route("/api/devices", api(get_devices)),
             Route("/api/run", api(post_run, mutate=True), methods=["POST"]),
+            Route("/api/demo", api(post_demo, mutate=True), methods=["POST"]),
             Route("/api/stop", api(post_stop, mutate=True), methods=["POST"]),
             Route("/api/events", api(events)),
         ],

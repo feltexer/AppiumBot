@@ -394,7 +394,7 @@ def test_a_run_reports_its_result(make_state: Callable[..., PanelState]) -> None
     state = make_state(runner=runner)
     with open_panel(state) as client:
         set_credentials(client)
-        client.post("/api/settings", json={"values": {"MAX_STEPS": "7"}})
+        client.post("/api/settings", json={"values": {"MAX_STEPS": "7", "APP_PACKAGE": "com.test"}})
         started = client.post("/api/run", json={})
         finished = wait_for_status(client, "finished")
 
@@ -410,11 +410,46 @@ def test_a_run_reports_its_result(make_state: Callable[..., PanelState]) -> None
 
 
 def test_a_run_needs_the_credentials(make_state: Callable[..., PanelState]) -> None:
+    os.environ["APP_PACKAGE"] = "com.test"
     with open_panel(make_state()) as client:
         response = client.post("/api/run", json={})
 
     assert response.status_code == 400
     assert "APP_LOGIN, APP_PASSWORD" in response.json()["error"]
+
+
+def test_a_credential_run_needs_the_app_package(make_state: Callable[..., PanelState]) -> None:
+    with open_panel(make_state()) as client:
+        set_credentials(client)
+        response = client.post("/api/run", json={})
+
+    assert response.status_code == 400
+    assert "APP_PACKAGE is required" in response.json()["error"]
+
+
+def test_demo_is_an_authenticated_replay_independent_of_live_run_settings(
+    make_state: Callable[..., PanelState],
+) -> None:
+    async def runner(settings: Settings, sink: EventSink) -> RunReport:
+        pytest.fail("The demo must not start a live runner")
+
+    os.environ["TASK_SKILL"] = "search"  # invalid for a live run until the user enters a goal
+    state = make_state(runner=runner)
+    with open_panel(state, unlock=False) as client:
+        assert client.post("/api/demo", json={}).status_code == 401
+        client.get(f"/?token={TOKEN}")
+        assert client.post(
+            "/api/demo", json={}, headers={"Origin": "https://example.com"}
+        ).status_code == 403
+        assert client.post("/api/demo", json={}).status_code == 202
+        assert client.post("/api/demo", json={}).status_code == 409
+        assert client.post("/api/run", json={}).status_code == 409
+        client.post("/api/stop", json={})
+        finished = wait_for_status(client, "finished")
+
+    assert finished["demo"] is True
+    assert finished["report"]["stopped"] is True
+    assert finished["report"]["message"] == "Demo replay stopped"
 
 
 def test_a_selected_skill_is_saved_and_started_without_credentials(
@@ -452,6 +487,7 @@ def test_stop_cancels_the_run_and_changes_wait_for_it(
             raise
         raise AssertionError("unreachable")
 
+    os.environ["APP_PACKAGE"] = "com.test"
     with open_panel(make_state(runner=runner)) as client:
         set_credentials(client)
         client.post("/api/run", json={})
@@ -482,6 +518,7 @@ def test_closing_the_panel_stops_a_run(make_state: Callable[..., PanelState]) ->
             cancelled.append(True)
         raise AssertionError("unreachable")
 
+    os.environ["APP_PACKAGE"] = "com.test"
     with open_panel(make_state(runner=runner)) as client:
         set_credentials(client)
         client.post("/api/run", json={})
@@ -496,6 +533,7 @@ def test_a_crashing_run_is_reported_without_its_details(
     async def runner(settings: Settings, sink: EventSink) -> RunReport:
         raise KeyError(PASSWORD)
 
+    os.environ["APP_PACKAGE"] = "com.test"
     with open_panel(make_state(runner=runner)) as client:
         set_credentials(client)
         client.post("/api/run", json={})

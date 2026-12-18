@@ -49,15 +49,11 @@ async def test_an_unset_secret_is_refused(
         await guard.resolve("$SECRET_PASSWORD")
 
 
-async def test_without_app_package_it_warns_once(
-    device: FakeDevice, secrets: None, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_credential_input_requires_app_package(device: FakeDevice, secrets: None) -> None:
     guard = SecretGuard(device, None)
 
-    await guard.resolve("$SECRET_LOGIN")
-    await guard.resolve("$SECRET_PASSWORD")
-
-    assert caplog.text.count("APP_PACKAGE is not set") == 1
+    with pytest.raises(SecurityViolation, match="APP_PACKAGE is required"):
+        await guard.resolve("$SECRET_LOGIN")
 
 
 def test_short_values_are_not_leak_checked(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Implemented and covered by offline tests (fake ADB, stubbed API client). Not yet validated on a real device |
+| **Status** | Offline tests and a scripted Android 16 emulator recording. A live run with Claude making decisions is pending. |
 | **Model** | `claude-sonnet-5-5` by default (`BOT_MODEL`) |
 | **Python** | 3.11+ |
 
@@ -16,7 +16,7 @@ default a login. Claude makes the decisions through tool use; the actions run th
 - an async ADB engine: screenshot → base64, tap, swipe, key events, text input;
 - a Claude vision client with a system prompt and strict tool schemas;
 - an orchestrator: the loop "screenshot → decision → action" until `finish_task` or `report_blocked`;
-- a zero-trust barrier: the model never receives the real login, password or tokens;
+- local credential substitution for model-supplied placeholders and a focus check before input;
 - a local control panel: credentials, settings, start and stop, a live view of the run ([§ 9](#9-control-panel)).
 
 **Out of scope** (see [§ 11](#11-known-limitations-and-backlog)): two-factor codes, masking the
@@ -40,8 +40,8 @@ login on screenshots, non-ASCII input.
                                        └────────────────┘
 ```
 
-The key principle: **the real secret exists only on the path `SecretGuard → AdbEngine → device`.**
-Everything that goes to the API (prompt, history, tool results, logs) holds placeholders only.
+Credential substitution happens on the path `SecretGuard → AdbEngine → device`. Tool results
+report the placeholder used. Screenshots sent to the API can contain the visible login.
 
 ### Modules
 
@@ -113,17 +113,16 @@ system prompt.
 
 Called for every `type_text`:
 
-1. **The text is exactly a placeholder:** the value is read with `os.getenv()` at that moment,
-   provided the target app has the focus.
+1. **The text is exactly a placeholder:** the guard reads the value with `os.getenv()` at that
+   moment and releases it after checking that the configured app has the focus.
 2. **A placeholder inside other text** (`"pw=$SECRET_PASSWORD"`): refused. A placeholder must be
    the whole argument.
 3. **The text contains a real secret value** (4 characters or longer): refused, and a `SECURITY`
-   line is logged. The model cannot know a real value, so an attempt means one leaked into its
-   context.
+   line is logged. A screenshot is one possible source of the value.
 4. Any other text is typed as it is.
 
-The model gets back only `"Typed $SECRET_PASSWORD (the real value was injected)."` The value
-never reaches the history or the logs.
+The tool result reports `"Typed $SECRET_PASSWORD (the real value was injected)."` instead of
+the substituted text.
 
 ### 4.3 Threat model
 
@@ -150,8 +149,6 @@ never reaches the history or the logs.
   login in clear text, and the next screenshot goes to the API. The password is masked. If the
   login is sensitive (a phone number, for example), the field area should be masked before
   sending (backlog).
-- **Without `APP_PACKAGE` the focus check is off.** The agent logs a warning. In real use the
-  variable is mandatory.
 - **Python strings are immutable.** A secret cannot be reliably wiped from the process memory;
   `del` only drops the reference.
 - **Same-user processes** can read the agent's memory and environment, where the secrets live
@@ -267,7 +264,7 @@ them with the same rules (`Settings.from_mapping()`) and can write them back to 
 | `ANTHROPIC_API_KEY` | — | API key; or run `ant auth login` once instead |
 | `APP_LOGIN` | — | The real login, required for `custom` and `login` |
 | `APP_PASSWORD` | — | The real password, required for `custom` and `login` |
-| `APP_PACKAGE` | — (recommended) | The target app's package; without it the focus check is off |
+| `APP_PACKAGE` | — | Target app package, required for `custom` and `login` runs. The guard checks the focused app before credential input. |
 | `TASK_SKILL` | `custom` | `custom` / `login` / `open-screen` / `search` |
 | `TASK_GOAL` | log in and stop on the first screen after it, for `custom` | Free-form task for `custom`; details for a skill, required for `open-screen` and `search` |
 | `BOT_MODEL` | `claude-sonnet-5-5` | Model id |
@@ -323,6 +320,7 @@ and both tab groups support keyboard navigation.
 | `/api/settings` | POST | `{values, save}`: validate with `Settings.from_mapping()`, optionally write to `.env` |
 | `/api/devices` | GET | `adb devices`, for the device list |
 | `/api/run`, `/api/stop` | POST | Start a run as a task; cancel it |
+| `/api/demo` | POST | Replay the bundled Android recording through the same stream and stop control |
 | `/api/events` | GET | Server-sent events: `status`, `log`, `screen`, `action`, `result` |
 
 ### 9.2 Security
@@ -356,6 +354,14 @@ summary the model gets back). `EventHub` fans them out over server-sent events t
 log records. A slow page loses its oldest events, so the run never waits for a browser. A page that
 connects or reconnects first gets the current status, the last 500 log lines and the latest step.
 
+### 9.4 Demo replay
+
+**Try demo** plays the bundled Android 16 capture. An ordered script drove the regular
+orchestrator and ADB engine through Android Settings search. The recording contains three
+steps and the screenshot for each step, ending on the **Font size** search result after 8.3
+seconds on the emulator. The panel replays the screenshots, actions and results through the live
+event stream. The playback task uses the packaged files and can be stopped through the panel.
+
 ## 10. Verification
 
 The test suite (`pytest`) needs no device, network or API key:
@@ -365,8 +371,8 @@ The test suite (`pytest`) needs no device, network or API key:
 | Screenshot scaling and coordinates | Generated PNGs, including the 1080×2400 → 705×1568 case and the JPEG fallback |
 | ADB commands | A recording subclass for command strings; the real subprocess path with the Python interpreter standing in for `adb` (stdout, failure, redacted stderr, timeout kill, missing executable) |
 | Escaping | Spaces, quotes, shell metacharacters, non-ASCII, the literal `%s` |
-| `SecretGuard` | Every rule of § 4.2, the focus check, the one-time warning, redaction |
-| The loop | A scripted agent and a fake device: a full login in which neither the model nor the log ever sees a secret, a leaked secret, the focus check, the violation limit, every tool, failed actions, refusals, the step limit |
+| `SecretGuard` | Every rule of § 4.2, required app package, the focus check, redaction |
+| The loop | A scripted agent and a fake device: a full login with placeholders in tool results and logs, a leaked secret, the focus check, the violation limit, every tool, failed actions, refusals, the step limit |
 | The Claude client | A fake SDK client: strict schemas, fallbacks and the beta flag, effort, caching, the tool-result shapes, answers to extra tool calls, the append-only history |
 | Configuration | Defaults, parsing, every validation error, `from_mapping()`, no secrets in `repr(Settings)` |
 | One run | `run_agent()` with a fake device and a scripted agent: exit codes 0–3, the device setting restored after success, a failure and a cancellation |
@@ -377,21 +383,15 @@ The test suite (`pytest`) needs no device, network or API key:
 ### 10.1 Control panel browser checks
 
 The [Playwright smoke test](../.agents/skills/webapp-testing/scripts/panel_smoke.py) serves the
-Starlette panel on a temporary loopback port and uses a scripted runner, a fake device list, and
-an in-memory keyring. Both cases verify the unlock redirect, skill selection and applied
-settings, a screenshot and tap marker, the streamed step result, and a layout without horizontal
-overflow.
+Starlette panel on a temporary loopback port with an in-memory keyring. It tests the bundled
+replay and a separately scripted panel run with a fake device list. Both viewports verify the
+unlock redirect, skill selection, the package requirement for sign-in, a screenshot and tap
+marker, the streamed step result, and a layout without horizontal overflow.
 
 | Headless Chromium viewport | Theme | Recorded result |
 |---|---|---|
-| 1440 × 900 | Dark | Passed. The scripted run reached **Success**. |
-| 390 × 844 | Light | Passed. **Stop** cancelled the scripted run and the panel showed **Stopped**. |
-
-The panel refresh also passed Ruff and mypy. All 121 pytest tests passed against the built wheel,
-including the packaged panel assets and Android skills. The layout review in Chrome covered
-viewport widths from 320 to 1440 pixels, keyboard tab switching, and the step and log views. A
-live run from the panel on an Android device remains to be verified, including ADB text input
-and model tap accuracy.
+| 1440 × 900 | Dark | The demo reached **Demo complete** and the scripted run reached **Success**. |
+| 390 × 844 | Light | **Stop** cancelled both the demo and the scripted run. |
 
 To reproduce the browser check with Playwright and Chromium installed, run this from the
 repository root. Add `--screenshots DIRECTORY` to save a PNG for each viewport. Setup and browser
@@ -410,7 +410,7 @@ python .agents/skills/webapp-testing/scripts/panel_smoke.py
 | 3 | No two-factor or OTP support | A `$SECRET_OTP` placeholder with the code fetched outside the model |
 | 4 | `clear_field` works on the current line of a multi-line field | Select all with `input keycombination` (Android 13+) before deleting |
 | 5 | The history grows by one screenshot per step | For long scenarios, server-side context editing of old `tool_result` blocks |
-| 6 | Not run on a real device | A recorded run on an Android emulator against a demo app |
+| 6 | Claude's action choices are unverified on an Android device | Run the Settings search with live Claude decisions and inspect the resulting screen |
 | 7 | Credentials remembered by the panel are in the keyring, which the CLI does not read | Let the CLI fill missing secrets from the keyring too |
 
 Done since the first version: swipe and scrolling, `BACK` / `ENTER`, `clear_field`,

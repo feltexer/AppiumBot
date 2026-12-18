@@ -1,0 +1,31 @@
+{
+  "device": [
+    1080,
+    2400
+  ],
+  "seconds": 8.3,
+  "steps": [
+    {
+      "action": "tap_coordinates(x=145, y=99)",
+      "points": [
+        [
+          145,
+          99
+        ]
+      ],
+      "note": "Open search from the Settings home screen.",
+      "result": "Tapped (145, 99)."
+    },
+    {
+      "action": "type_text(text='font size')",
+      "points": [],
+      "note": "Enter the search query.",
+      "result": "Typed 9 characters."
+    },
+    {
+      "action": "finish_task()",
+      "points": [],
+      "note": "The first search result is Font size."
+    }
+  ]
+}

@@ -221,6 +221,7 @@ function renderSettings(state) {
   }
   const skill = $("field-TASK_SKILL");
   const task = $("field-TASK_GOAL");
+  const appPackage = $("field-APP_PACKAGE");
   const hints = {
     custom: "Leave blank to sign in with the supplied credentials.",
     login: "Optionally describe the screen that confirms sign-in.",
@@ -232,6 +233,8 @@ function renderSettings(state) {
     $("field-TASK_GOAL-help").textContent = hints[skill.value] || hints.custom;
     task.setAttribute("aria-required", String(required));
     $("goal-required").classList.toggle("hidden", !required);
+    appPackage.required = skill.value === "custom" || skill.value === "login";
+    $("app-package-required").classList.toggle("hidden", !appPackage.required);
   };
   skill.addEventListener("change", updateTaskHint);
   updateTaskHint();
@@ -293,8 +296,9 @@ function renderField(field) {
   }
   if (help) control.setAttribute("aria-describedby", help.id);
   if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
-  const required = field.name === "TASK_GOAL"
-    ? el("span", { id: "goal-required", class: "field-required hidden", "aria-hidden": "true", textContent: "Required" })
+  const requiredId = { TASK_GOAL: "goal-required", APP_PACKAGE: "app-package-required" }[field.name];
+  const required = requiredId
+    ? el("span", { id: requiredId, class: "field-required hidden", "aria-hidden": "true", textContent: "Required" })
     : null;
   return el("div", { class: "field" },
     el("label", { htmlFor: id, title: field.name }, field.label, required), wrapper || control, help);
@@ -370,15 +374,27 @@ async function loadDevices() {
 // The status shown always comes from the event stream, which is ordered. A POST's own answer
 // can arrive after a newer status event (a stop that finishes at once), so it is not applied.
 
-async function startRun() {
-  $("run-button").disabled = true;
-  if (!(await applySettings(false, false))) {
-    $("settings-tab").click();
-    $("settings-tab").focus();
-    return updateButtons();
-  }
+let startingRun = false;
+
+async function startRun(demo) {
+  startingRun = true;
+  updateButtons();
   try {
-    await api("/api/run", {});
+    if (!demo) {
+      const appPackage = $("field-APP_PACKAGE");
+      if (appPackage.required && !appPackage.value.trim()) {
+        $("settings-tab").click();
+        say("settings-msg", "Enter the target app package before starting this skill.", "bad");
+        appPackage.focus();
+        return;
+      }
+      if (!(await applySettings(false, false))) {
+        $("settings-tab").click();
+        $("settings-tab").focus();
+        return;
+      }
+    }
+    await api(demo ? "/api/demo" : "/api/run", {});
     if (window.matchMedia("(max-width: 760px)").matches) {
       const monitor = $("monitor");
       monitor.focus({ preventScroll: true });
@@ -389,6 +405,8 @@ async function startRun() {
       showBanner(error.message);
       $("banner").focus();
     }
+  } finally {
+    startingRun = false;
     updateButtons();
   }
 }
@@ -413,7 +431,7 @@ function hideBanner() {
   $("banner").classList.add("hidden");
 }
 
-function applyStatus(status, report) {
+function applyStatus(status, report, demo) {
   const starting = status === "running" && lastStatus !== "running" && lastStatus !== "stopping";
   if (starting) resetRunView();
   lastStatus = status;
@@ -421,9 +439,10 @@ function applyStatus(status, report) {
   const pill = $("status-pill");
   let label = { idle: "Idle", running: "Running", stopping: "Stopping…" }[status] || status;
   let look = status;
+  if (demo && status === "running") label = "Playing demo";
   if (status === "finished" && report) {
     if (report.stopped) [label, look] = ["Stopped", "idle"];
-    else if (report.success) [label, look] = ["Success", "success"];
+    else if (report.success) [label, look] = [demo ? "Demo complete" : "Success", "success"];
     else [label, look] = ["Failed", "failed"];
     const summary = $("run-report");
     summary.textContent = report.message;
@@ -433,10 +452,13 @@ function applyStatus(status, report) {
     hideBanner();
   }
   const awaitingScreen = status === "running";
-  $("screen-empty-title").textContent = awaitingScreen ? "Waiting for a screenshot" : "No screenshot yet";
+  $("demo-context").classList.toggle("hidden", !demo);
+  $("screen-empty-title").textContent = awaitingScreen
+    ? (demo ? "Loading demo" : "Waiting for a screenshot")
+    : "No screenshot yet";
   $("screen-empty-note").textContent = awaitingScreen
-    ? "The screen will appear when the device sends its first frame."
-    : "Run a task to see the device screen.";
+    ? (demo ? "" : "The screen will appear when the device sends its first frame.")
+    : "Run a task or try the demo.";
   pill.textContent = label;
   pill.dataset.status = look;
   updateButtons();
@@ -452,7 +474,9 @@ function setOffline() {
 
 function updateButtons() {
   const busy = lastStatus === "running" || lastStatus === "stopping";
-  $("run-button").disabled = locked || offline || busy;
+  for (const id of ["run-button", "demo-button"]) {
+    $(id).disabled = locked || offline || busy || startingRun;
+  }
   $("stop-button").disabled = locked || offline || lastStatus !== "running";
   for (const id of ["save-secrets", "apply-settings", "save-settings"]) $(id).disabled = locked || offline || busy;
 }
@@ -538,7 +562,7 @@ function resetRunView() {
 const handlers = {
   status(message) {
     offline = false;
-    applyStatus(message.status, message.report);
+    applyStatus(message.status, message.report, message.demo);
   },
   screen(message) {
     run.screen = message;
@@ -618,7 +642,7 @@ async function refreshState() {
   $("version").textContent = `v${state.version}`;
   renderSecrets(state);
   renderSettings(state);
-  applyStatus(state.status, state.report);
+  applyStatus(state.status, state.report, state.demo);
   return state;
 }
 
@@ -656,7 +680,8 @@ function init() {
   $("save-secrets").addEventListener("click", saveSecrets);
   $("apply-settings").addEventListener("click", () => applySettings(false));
   $("save-settings").addEventListener("click", () => applySettings(true));
-  $("run-button").addEventListener("click", startRun);
+  $("run-button").addEventListener("click", () => startRun(false));
+  $("demo-button").addEventListener("click", () => startRun(true));
   $("stop-button").addEventListener("click", stopRun);
   $("expand-screen").addEventListener("click", () => {
     if (run.screen) openPreview("Device screenshot", run.screen, run.points);

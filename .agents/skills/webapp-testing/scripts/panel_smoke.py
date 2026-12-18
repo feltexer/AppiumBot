@@ -45,22 +45,68 @@ def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
         return RunReport(EXIT_SUCCESS, "Demo run completed")
 
     state = PanelState(env_file=env_file, store=MemoryStore(), runner=runner, list_devices=devices)
-    state.values["TASK_SKILL"] = "open-screen"
+    state.values["TASK_SKILL"] = "search"
+    state.values["TASK_GOAL"] = "Search Android Settings for font size."
     return state
 
 
+async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> None:
+    demo = page.get_by_role("button", name="Try demo")
+    status = page.locator("#status-pill")
+    screen = page.get_by_role("region", name="Device screen")
+    await demo.click()
+    await expect(status).to_have_text("Playing demo")
+    await expect(screen.get_by_text("Scripted replay", exact=False)).to_be_visible()
+    await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
+        "naturalWidth", 432
+    )
+    await expect(screen.locator(".marker")).to_be_visible()
+    if screenshots is not None and not stop:
+        await page.screenshot(path=screenshots / "demo-1-tap.png", animations="disabled")
+    if stop:
+        await page.get_by_role("button", name="Stop", exact=True).click()
+        await expect(status).to_have_text("Stopped")
+    else:
+        await expect(page.get_by_text("Typed 9 characters.", exact=True)).to_be_visible()
+        if screenshots is not None:
+            await page.screenshot(path=screenshots / "demo-2-text.png", animations="disabled")
+        await expect(status).to_have_text("Demo complete")
+        await expect(page.locator("#steps-count")).to_have_text("3")
+        await expect(page.locator("#run-report")).to_contain_text("3 steps (8.3 s on Android 16)")
+        if screenshots is not None:
+            await page.screenshot(path=screenshots / "demo-3-result.png", animations="disabled")
+            await screen.get_by_role("button", name="Expand", exact=True).click()
+            await expect(page.get_by_role("dialog", name="Device screenshot")).to_be_visible()
+            await page.screenshot(path=screenshots / "demo-4-expanded.png", animations="disabled")
+            await page.keyboard.press("Escape")
+    await expect(demo).to_be_enabled()
+
+
 async def check_panel(
-    page: Page, origin: str, token: str, finish: asyncio.Event, *, stop: bool
+    page: Page,
+    origin: str,
+    token: str,
+    finish: asyncio.Event,
+    *,
+    stop: bool,
+    screenshots: Path | None,
 ) -> None:
     page_errors: list[str] = []
     page.on("pageerror", lambda error: page_errors.append(error.message))
     await page.goto(f"{origin}/?token={token}")
     await expect(page).to_have_url(f"{origin}/")
+    await check_demo(page, stop=stop, screenshots=screenshots)
 
     skill = page.get_by_label("Skill", exact=True)
     await expect(skill).to_be_visible()
+    package = page.get_by_role("textbox", name="App package", exact=True)
+    await skill.select_option("login")
+    await expect(package).to_have_attribute("required")
+    await page.get_by_role("button", name="Run", exact=True).click()
+    await expect(package).to_be_focused()
     await expect(page.get_by_role("option", name="playwright-device")).to_have_count(1)
     await skill.select_option("search")
+    await expect(package).not_to_have_attribute("required")
     await page.locator("#field-TASK_GOAL").fill("Search for blue shoes")
     await page.get_by_role("button", name="Apply", exact=True).click()
     await expect(page.locator("#settings-msg")).to_have_text("Applied")
@@ -69,6 +115,7 @@ async def check_panel(
     await page.get_by_role("button", name="Run", exact=True).click()
     status = page.locator("#status-pill")
     await expect(status).to_have_text("Running")
+    await expect(page.locator("#demo-context")).to_be_hidden()
     await expect(page.get_by_text("Tapped (120, 195)", exact=True)).to_be_visible()
     screen = page.get_by_role("region", name="Device screen")
     await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
@@ -115,7 +162,10 @@ async def smoke(
                 try:
                     page = await context.new_page()
                     page.set_default_timeout(8_000)
-                    await check_panel(page, origin, state.token, finish, stop=width == 390)
+                    await check_panel(
+                        page, origin, state.token, finish, stop=width == 390,
+                        screenshots=screenshots,
+                    )
                     if screenshots is not None:
                         await page.screenshot(path=screenshots / f"panel-{width}-{scheme}.png")
                     print(f"PASS {width}x{height} {scheme}", flush=True)

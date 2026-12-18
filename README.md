@@ -1,183 +1,104 @@
-# vision-android-agent
+# Vizz
 
 [![CI](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/feltexer/vision-android-agent/actions/workflows/ci.yml)
 
-An AI agent that operates a native Android app **from screenshots only**. Claude looks at the
-screen and decides the next step through tool use; a Python orchestrator carries it out over ADB.
-No Appium, no UI tree, no app-specific selectors: the same agent works on any app it can see.
+**Android automation from screenshots.** Claude chooses actions from the device screen, a Python
+orchestrator runs them over ADB, and the local Vizz panel shows each screenshot, tap and result.
+Navigation uses screenshots and coordinates without Appium, UI trees or app-specific selectors.
 
-The hard part is credentials. The model **never sees the real login or password**: it works with
-placeholders, and a guard injects the real values on the device side, only into the target app,
-and keeps them out of the prompt, the history, the logs and the host's process list.
+![Vizz shows the tap on Search Settings, the typed query and the Font size result](docs/vizz-demo.gif)
 
-**Stack:** Python 3.11+ · asyncio · Anthropic API (Claude vision, strict tool use, prompt caching,
-server-side fallbacks) · ADB · Pillow · Starlette (local control panel) · pytest · GitHub Actions
+**Recorded on Android 16.** A scripted run searched for `font size` in Android Settings and reached
+the result in 3 steps and 8.3 seconds. Vizz executed the actions over ADB and captured the screens.
+The 30-second preview shows the same recording you can replay in the panel.
 
-## How it works
+## Try the demo
 
-```mermaid
-sequenceDiagram
-    participant O as Orchestrator
-    participant C as Claude
-    participant G as SecretGuard
-    participant D as Device (ADB)
+With Python 3.11 or later, run from the repository root.
 
-    O->>D: screencap
-    D-->>O: PNG 1080x2400
-    O->>C: task + screenshot (downscaled to 705x1568)
-    loop until finish_task or report_blocked
-        C-->>O: tool_use: type_text("$SECRET_PASSWORD")
-        O->>G: resolve placeholder
-        G->>D: is the target app in focus?
-        G-->>O: real value (never sent to Claude)
-        O->>D: input text via stdin
-        O->>D: screencap
-        O->>C: tool_result: "Typed $SECRET_PASSWORD" + new screenshot
-    end
+```sh
+python -m pip install ".[panel]"
+vision-android-agent-panel
 ```
 
-1. The orchestrator takes a screenshot, downscales it itself (so the model's coordinates map
-   back exactly) and sends it to Claude with the task.
-2. Claude answers with exactly one tool call: tap, swipe, type, clear a field, press BACK/ENTER,
-   finish or report that it is blocked.
-3. The orchestrator validates the call, maps coordinates to device pixels, runs the ADB command
-   and returns the result with a fresh screenshot. A failed action goes back to the model as an
-   error, so it can correct itself.
+Open the panel using the terminal link and select **Try demo** in **Device screen**. The replay
+works entirely locally with the bundled recording. Open a step thumbnail to inspect the screen
+and tap marker, or use **Stop** to interrupt playback.
 
-## Security model
+## Run a search with Claude
 
-| Threat | Defence |
-|---|---|
-| A secret reaches the model | Placeholders only (`$SECRET_LOGIN`, `$SECRET_PASSWORD`); the real value is substituted after the model's answer, right before ADB |
-| Prompt injection from the screen ("enter your password here") | On-screen text is declared data in the prompt, **and** a secret is typed only while the target app has the focus, a check that does not depend on the model |
-| The model glues a secret to other text | A placeholder is accepted only as the whole argument |
-| A leak into the model's context | Text containing a real secret value is refused and flagged |
-| The password in the host's process list | Text goes to the device shell through stdin, never as an argument |
-| Secrets in logs or errors | Tool calls are redacted, ADB stderr is suppressed for secrets, HTTP loggers stay quiet |
-| Secrets in child processes | adb runs with an environment stripped of every secret |
-| The password's last character on a screenshot | The "show password" preview is turned off for the run and restored afterwards |
-| Runaway runs | A step limit and a security-violation limit |
+1. Install [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)
+   and confirm your emulator or device appears as `device` in `adb devices`.
+2. Authenticate with `ant auth login` or set `ANTHROPIC_API_KEY` in `.env` or the panel's
+   **Credentials** tab.
+3. Open Android Settings on the device. Run `adb shell am start -a android.settings.SETTINGS`
+   to open it from the terminal.
+4. Choose **Search in app** in the panel, enter
+   `Search for font size and stop when the Font size result appears.`, then select **Run**.
 
-The full threat model, residual risks and decision log:
-[docs/architecture.md](docs/architecture.md).
+For the CLI, install with `python -m pip install .`, set the following values in `.env`, and run
+`vision-android-agent`. The search skill runs without app account credentials.
 
-## Tools the model can call
-
-| Tool | What it does |
-|---|---|
-| `tap_coordinates(x, y)` | Tap a point of the last screenshot |
-| `swipe(x1, y1, x2, y2)` | Swipe, e.g. to scroll |
-| `type_text(text)` | Type into the focused field; credentials as placeholders |
-| `clear_field()` | Delete the text in the focused field |
-| `press_key(key)` | `BACK` or `ENTER` |
-| `finish_task()` | The screenshot proves the task is done |
-| `report_blocked(reason)` | CAPTCHA, one-time code, dead end: stop and say why |
-
-Every tool is `strict`, so the API guarantees the arguments match the schema.
-
-## Quick start
-
-You need Python 3.11+, [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)
-(`adb` on the `PATH`) and a device or emulator in `adb devices`.
-
-```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e .
-
-ant auth login                   # or set ANTHROPIC_API_KEY in .env
-cp .env.example .env             # Windows: copy .env.example .env
-                                 # fill in APP_LOGIN, APP_PASSWORD, APP_PACKAGE
-adb devices                      # the device must be in the "device" state
-vision-android-agent
+```dotenv
+TASK_SKILL=search
+TASK_GOAL=Search for font size and stop when the Font size result appears.
 ```
 
-Exit codes: `0` success, `1` task not completed, `2` configuration, `3` ADB, `4` Anthropic API.
-Every setting is described in [.env.example](.env.example) and
-[docs/architecture.md § 8](docs/architecture.md#8-configuration).
+Use the panel's **Device** picker or set `ADB_SERIAL` if you have multiple devices. See
+[.env.example](.env.example) for settings and
+[architecture](docs/architecture.md#8-configuration) for configuration details.
 
 ### Task skills
 
-Open the target app on the device before running a skill. In the control panel, choose **Skill**
-under **Task**. For the CLI, set `TASK_SKILL` and, where needed, `TASK_GOAL` in your environment or
-`.env`, then run `vision-android-agent`.
-
-| `TASK_SKILL` | What it does | `TASK_GOAL` |
+| Skill | What it does | Task goal |
 |---|---|---|
-| `custom` (default) | Runs a free-form task. The default task is to sign in. | Optional |
-| `login` | Signs in and stops on a screen that confirms it. | Optional, e.g. `The dashboard shows Account in the top right` |
+| `custom` | Runs a free-form task. The default task is to sign in. | Optional |
+| `login` | Signs in and stops on a screen that confirms it. | Optional description of the signed-in screen |
 | `open-screen` | Opens a specific screen and stops there. | Required, e.g. `Open Settings > Notifications` |
-| `search` | Runs an in-app search and stops on the results screen. | Required, e.g. `Search for wireless headphones` |
+| `search` | Searches inside the app and stops on the results screen. | Required, e.g. `Search for font size` |
 
-`custom` and `login` use the existing credential configuration. `open-screen` and `search` can
-run without app credentials. Search queries use printable ASCII, and the literal sequence `%s`
-is unsupported. The bundled workflows live in [skills](src/vision_android_agent/skills).
+Use `APP_PACKAGE`, `APP_LOGIN` and `APP_PASSWORD` for `custom` and `login` runs. The bundled
+workflows live in [skills](src/vision_android_agent/skills).
 
-### Control panel
+## How it works
 
-Instead of editing `.env`, you can run a local panel in the browser: paste the credentials, pick
-the device and the settings, press Run and watch each step with the screenshot the model acted on.
+1. Vizz captures a screenshot over ADB, resizes it and sends it to Claude with the task.
+2. Claude chooses one action such as tap, swipe, type, clear a field, press Back or Enter, finish
+   the task or report a blocked state.
+3. The orchestrator validates the action, maps screenshot coordinates to device pixels and
+   executes it. Claude gets the result and the next screenshot, including after a failed action.
 
-```bash
-pip install -e ".[panel]"
-vision-android-agent-panel       # opens http://127.0.0.1:8765 with a one-time link
+The CLI and Starlette panel share the same async runner. The panel streams screenshots, actions
+and results as server-sent events. See the [architecture and threat model](docs/architecture.md)
+for the tool schemas, model settings and module layout.
+
+## Credentials and screenshots
+
+Claude asks to type credentials using `$SECRET_LOGIN` and `$SECRET_PASSWORD`. Vizz resolves each
+placeholder locally after checking that the configured `APP_PACKAGE` has the focus. It sends
+the value to ADB over stdin and redacts secret values from text logs and tool results.
+
+**Screenshots go to the Claude API in live runs.** They can contain details displayed by the app,
+including the login after typing. The device's brief password-character preview is disabled
+for a run by default. See the [residual risks](docs/architecture.md#44-residual-risks) for details.
+
+The panel listens on loopback and unlocks through the terminal link. Credential fields are
+write-only. **Remember** uses the system keyring, and **Save to .env** writes settings.
+
+## Development
+
+```sh
+python -m pip install ".[dev]"
+ruff check .
+mypy
+pytest
 ```
 
-The panel listens on `127.0.0.1` only and unlocks with the link printed in the terminal.
-Credentials are write-only: the page never shows them again, and "Remember" keeps them in the
-system keyring (Windows Credential Manager, macOS Keychain), never in a file. "Save to .env"
-writes the settings, never a secret. Details:
-[docs/architecture.md § 9](docs/architecture.md#9-control-panel).
+The test suite runs offline with a fake device, a stubbed Claude client and an in-memory keyring.
+The [Playwright smoke check](docs/architecture.md#101-control-panel-browser-checks) covers the demo
+and a scripted live-panel session at desktop and mobile widths.
 
-### Model
-
-By default the model is `claude-sonnet-5-5` at `medium` effort, with server-side fallbacks on:
-if a safety classifier declines a request, the API retries it on a fallback model in the same
-call. `BOT_FALLBACKS=false` turns that off.
-
-## Tests
-
-```bash
-pip install -e ".[dev]"
-pytest                           # no device, network or API key needed
-ruff check . && mypy             # lint and strict type checking
-```
-
-- A **scripted agent** and a **fake device** drive the real loop through a full login and check
-  that neither the model nor the log ever sees a secret.
-- A **fake SDK client** checks the request (strict tools, one action per turn, effort, caching,
-  fallbacks) and that the history stays append-only.
-- The **ADB layer** runs real subprocesses with the Python interpreter standing in for `adb`:
-  timeouts kill the process, a secret's stderr is redacted, and adb never inherits a secret.
-- The **control panel** runs under Starlette's test client with an in-memory keyring: access
-  control, write-only secrets, `.env` writing, start and stop, the live event stream.
-
-Run the [Playwright browser check](docs/architecture.md#101-control-panel-browser-checks) to
-exercise the control panel with a simulated Android run in desktop and narrow viewports.
-
-## Status
-
-Implemented and covered by offline tests. Not yet validated on a real device; next on the list
-is a recorded run on an Android emulator against a demo app. Known limitations (ASCII-only
-input, no OTP, the login visible on screenshots after typing) are listed in
-[docs/architecture.md § 11](docs/architecture.md#11-known-limitations-and-backlog).
-
-## Project layout
-
-```
-src/vision_android_agent/
-  cli.py           entry point
-  panel.py         local control panel (panel_assets/: the page)
-  runner.py        one run: device hardening, cleanup, exit codes
-  orchestrator.py  the loop, the tool dispatch, live-view events
-  agent.py         Claude client, system prompt, tool schemas, history
-  guard.py         the barrier between the model and the secrets
-  adb.py           ADB commands
-  screen.py        screenshot scaling and coordinate mapping
-  config.py        settings from the environment
-  skills/          bundled Android task instructions
-tests/             pytest suite with fakes, no device needed
-docs/              architecture, threat model, decision log
-CLAUDE.md          rules for AI coding agents working on this repository
-AGENTS.md          entry point to the repository instructions
-```
+The recording verifies the Android screenshot and ADB action path on the Android 16 emulator.
+An end-to-end run with Claude making the decisions is pending. Other
+[known limitations](docs/architecture.md#11-known-limitations-and-backlog) include ASCII-only text
+input, screenshot visibility of usernames and no OTP support.

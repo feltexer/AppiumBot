@@ -33,7 +33,6 @@ class SecretGuard:
         self._adb = adb
         self._app_package = app_package
         self._credentials_enabled = credentials_enabled
-        self._warned_no_package = False
 
     async def resolve(self, text: str) -> tuple[str, str | None]:
         """Return (text for the device, the placeholder used or None)."""
@@ -52,8 +51,7 @@ class SecretGuard:
                 f"allowed placeholders: {', '.join(SECRET_PLACEHOLDERS)}"
             )
         if self.contains_real_secret(text):
-            # The model cannot know the real values. If it types one, a secret has leaked into
-            # its context (it was visible on screen, for example): block it and raise the alarm.
+            # The value may have appeared on a screenshot. Block the action and flag it.
             log.error("SECURITY: the model tried to type a real secret value; possible leak")
             raise SecurityViolation(
                 "typing real credential values is forbidden; use the placeholders"
@@ -79,10 +77,7 @@ class SecretGuard:
 
     async def _check_target_app(self) -> None:
         if not self._app_package:
-            if not self._warned_no_package:
-                log.warning("APP_PACKAGE is not set: secrets are typed without a focus check")
-                self._warned_no_package = True
-            return
+            raise SecurityViolation("APP_PACKAGE is required for credential input")
         focused = await self._adb.foreground_package()
         if focused != self._app_package:
             log.error("SECURITY: secret input blocked, the focused package is %r", focused)

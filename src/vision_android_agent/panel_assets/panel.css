@@ -323,10 +323,14 @@ details.group summary::marker { color: var(--muted); }
 }
 
 .screen-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.screen-tools:has(.screen-size:empty + .screen-expand.hidden) { display: none; }
 .screen-size { color: var(--muted); font-size: 11px; }
 .screen-size:empty { display: none; }
-.screen-expand, .preview-head button { min-height: 36px; font-size: 12px; }
+.demo-button, .screen-expand, .preview-head button { min-height: 36px; font-size: 12px; }
+.demo-context {
+  margin: 0 var(--inset) 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
 
 .screen {
   position: relative;

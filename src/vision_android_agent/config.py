@@ -130,6 +130,10 @@ class Settings:
     def credentials_enabled(self) -> bool:
         return self.task_skill in ("custom", "login")
 
+    def validate_for_run(self) -> None:
+        if self.credentials_enabled and not self.app_package:
+            raise ConfigError("APP_PACKAGE is required for custom and login runs")
+
     @classmethod
     def from_env(cls) -> Settings:
         return cls.from_mapping(os.environ)

@@ -13,7 +13,7 @@ import anthropic
 
 from vision_android_agent.adb import AdbEngine, AdbError
 from vision_android_agent.agent import VisionAgent
-from vision_android_agent.config import Settings, missing_secrets
+from vision_android_agent.config import ConfigError, Settings, missing_secrets
 from vision_android_agent.guard import SecretGuard
 from vision_android_agent.orchestrator import EventSink, Orchestrator, RunOutcome
 
@@ -61,6 +61,10 @@ async def run_agent(
 
     Cancelling the task stops the run; the device setting is restored all the same.
     """
+    try:
+        settings.validate_for_run()
+    except ConfigError as exc:
+        return _fail(EXIT_CONFIG, str(exc))
     if settings.credentials_enabled and (missing := missing_secrets()):
         return _fail(EXIT_CONFIG, f"Missing secret environment variables: {', '.join(missing)}")
 

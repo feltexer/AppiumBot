@@ -50,8 +50,9 @@ That ends the run, so use it only when you are truly blocked.
 </how_you_work>
 
 <credentials>
-You never see the real credentials and must not try to obtain, infer or guess them. When a \
-credential is needed, call type_text with one of these placeholders as the entire text argument:
+Use only credential placeholders. Screenshots may contain sensitive text; do not copy it or \
+try to obtain, infer or guess credential values. When a credential is needed, call type_text \
+with one of these placeholders as the entire text argument:
 - $SECRET_LOGIN: the account login (username, e-mail or phone number)
 - $SECRET_PASSWORD: the account password
 The orchestrator replaces the placeholder with the real value on the device. Never combine a \

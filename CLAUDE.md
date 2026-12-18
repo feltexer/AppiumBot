@@ -41,7 +41,7 @@ The CLI and panel both select a workflow through `TASK_SKILL`, which `Settings.f
 3. **Interception:** `SecretGuard.resolve()` swaps the placeholder for the value right before `input text` and:
    - accepts a placeholder only as the whole argument.
    - refuses placeholders when the selected skill disables credential input.
-   - checks that the target app has focus when `APP_PACKAGE` is configured. Set it for credential runs to enable the check. The legacy unset case skips the check with a warning.
+   - requires `APP_PACKAGE` for `custom` and `login` runs and checks that the target app has focus before credential input.
    - refuses text that contains a real secret value (a sign of a leak into the model's context).
 4. **To ADB:** a secret goes to the device shell through **stdin**, not as an argument, so it never shows in the host's process list.
 5. **Child processes:** they get the environment without `SENSITIVE_ENV` (`adb.child_environment()`): the adb server daemon would otherwise keep a copy. The panel opens the browser before it loads `.env` and the keyring.
@@ -50,8 +50,9 @@ The CLI and panel both select a workflow through `TASK_SKILL`, which `Settings.f
    - listens on `127.0.0.1` only, never a configurable host; the Host header must be `127.0.0.1` or `localhost`;
    - the API needs the one-time link printed at start (token → HttpOnly, SameSite=Strict cookie); state-changing requests must be same-origin `application/json`; no CORS headers, ever;
    - secrets are write-only: no response, event or log line carries a value, only names and flags. They go into `os.environ` (where `SecretGuard` reads them); "remember" means the system keyring, never a file. "Save to .env" writes settings only;
-   - everything sent to the page goes through `SecretGuard.redact()`; the page inserts server text with `textContent` only; the CSP allows no inline script or style;
+   - text sent to the page goes through `SecretGuard.redact()`; the page inserts server text with `textContent` only. Screenshots may contain the visible login, and the CSP allows no inline script or style;
    - no changes to secrets or settings while a run is in progress; stopping cancels the run task, and `run_agent()` restores the device on the way out.
+   - **Try demo** streams a bundled scripted Android recording through the same viewer and stop controls. The replay makes no calls to the device or Claude.
 8. **A new sensitive variable** that is not a placeholder (a token, say) goes into `SENSITIVE_ENV`: redaction, child-process scrubbing and the panel then cover it.
 
 ## Style and review

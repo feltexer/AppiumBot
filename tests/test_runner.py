@@ -81,6 +81,17 @@ async def test_missing_secrets_are_exit_code_2(
     assert "APP_LOGIN, APP_PASSWORD" in report.message
 
 
+@pytest.mark.parametrize("skill", ["custom", "login"])
+async def test_credential_runs_need_app_package(
+    device: FakeDevice, secrets: None, skill: str
+) -> None:
+    report = await start(Settings.from_mapping({"TASK_SKILL": skill}), device, ClosingAgent())
+
+    assert report.exit_code == 2
+    assert "APP_PACKAGE is required" in report.message
+    assert device.calls == []
+
+
 @pytest.mark.parametrize("has_secrets", [False, True])
 async def test_search_runs_without_credentials_and_blocks_placeholder_use(
     device: FakeDevice, monkeypatch: pytest.MonkeyPatch, has_secrets: bool
