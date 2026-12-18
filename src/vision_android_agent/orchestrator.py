@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,17 +24,68 @@ class RunOutcome:
     reason: str
 
 
+# Events for a live view of the run (the control panel). Text in them is already redacted.
+
+
+@dataclass(frozen=True)
+class ScreenEvent:
+    """A new screenshot: the image the model is about to see."""
+
+    frame: ScreenFrame
+
+
+@dataclass(frozen=True)
+class ActionEvent:
+    """The model chose an action on the latest screenshot."""
+
+    step: int
+    max_steps: int
+    action: str
+    points: tuple[tuple[int, int], ...]  # screenshot pixels it touches (tap, swipe ends)
+    note: str  # the model's text next to the call
+
+
+@dataclass(frozen=True)
+class ResultEvent:
+    """What the action did, as the model is told."""
+
+    step: int
+    summary: str
+    is_error: bool
+
+
+RunEvent = ScreenEvent | ActionEvent | ResultEvent
+EventSink = Callable[[RunEvent], None]
+
+
 class Orchestrator:
     def __init__(
-        self, settings: Settings, adb: AdbEngine, agent: VisionAgent, guard: SecretGuard
+        self,
+        settings: Settings,
+        adb: AdbEngine,
+        agent: VisionAgent,
+        guard: SecretGuard,
+        on_event: EventSink | None = None,
     ) -> None:
         self.settings = settings
         self.adb = adb
         self.agent = agent
         self.guard = guard
+        self._on_event = on_event
+
+    def _emit(self, event: RunEvent) -> None:
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except Exception:
+            # A broken viewer must not break the run.
+            log.warning("Event listener failed on %s", type(event).__name__, exc_info=True)
 
     async def _screenshot(self) -> ScreenFrame:
-        return await self.adb.capture_screen_base64(self.settings.screenshot_max_edge)
+        frame = await self.adb.capture_screen_base64(self.settings.screenshot_max_edge)
+        self._emit(ScreenEvent(frame))
+        return frame
 
     async def run(self) -> RunOutcome:
         s = self.settings
@@ -61,7 +113,11 @@ class Orchestrator:
 
             call = turn.tool_call
             # The model may have leaked a real secret into its input: never log it as it is.
-            log.info("Step %d/%d: %s", step, s.max_steps, self.guard.redact(_describe(call)))
+            action = self.guard.redact(_describe(call))
+            log.info("Step %d/%d: %s", step, s.max_steps, action)
+            self._emit(
+                ActionEvent(step, s.max_steps, action, _points(call), self.guard.redact(turn.text))
+            )
 
             if call.name == "finish_task":
                 return RunOutcome(True, step, "the agent reported the task as complete")
@@ -85,6 +141,7 @@ class Orchestrator:
 
             if is_error:
                 log.warning("  -> %s", summary)
+            self._emit(ResultEvent(step, self.guard.redact(summary), is_error))
 
             # Wait for animations and transitions. After a secret, wait longer: Android may show
             # the last typed password character for about 1.5 s, and it would be on the screenshot.
@@ -145,6 +202,17 @@ def _ints(args: dict[str, Any], *names: str) -> list[int]:
     if not all(isinstance(v, int) and not isinstance(v, bool) for v in values):
         raise TypeError(f"{', '.join(names)} must be integers")
     return values
+
+
+def _points(call: ToolCall) -> tuple[tuple[int, int], ...]:
+    """The screenshot points a tap or a swipe touches; nothing for malformed arguments."""
+    pairs = {"tap_coordinates": [("x", "y")], "swipe": [("x1", "y1"), ("x2", "y2")]}
+    try:
+        return tuple(
+            (x, y) for x, y in (_ints(call.input, *names) for names in pairs.get(call.name, []))
+        )
+    except (KeyError, TypeError):
+        return ()
 
 
 def _describe(call: ToolCall) -> str:

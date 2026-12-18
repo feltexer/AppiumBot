@@ -11,7 +11,7 @@ placeholders, and a guard injects the real values on the device side, only into 
 and keeps them out of the prompt, the history, the logs and the host's process list.
 
 **Stack:** Python 3.11+ · asyncio · Anthropic API (Claude vision, strict tool use, prompt caching,
-server-side fallbacks) · ADB · Pillow · pytest · GitHub Actions
+server-side fallbacks) · ADB · Pillow · Starlette (local control panel) · pytest · GitHub Actions
 
 ## How it works
 
@@ -54,6 +54,7 @@ sequenceDiagram
 | A leak into the model's context | Text containing a real secret value is refused and flagged |
 | The password in the host's process list | Text goes to the device shell through stdin, never as an argument |
 | Secrets in logs or errors | Tool calls are redacted, ADB stderr is suppressed for secrets, HTTP loggers stay quiet |
+| Secrets in child processes | adb runs with an environment stripped of every secret |
 | The password's last character on a screenshot | The "show password" preview is turned off for the run and restored afterwards |
 | Runaway runs | A step limit and a security-violation limit |
 
@@ -95,6 +96,24 @@ Exit codes: `0` success, `1` task not completed, `2` configuration, `3` ADB, `4`
 Every setting is described in [.env.example](.env.example) and
 [docs/architecture.md § 8](docs/architecture.md#8-configuration).
 
+### Control panel
+
+Instead of editing `.env`, you can run a local panel in the browser: paste the credentials, pick
+the device and the settings, press Run and watch each step with the screenshot the model acted on.
+
+```bash
+pip install -e ".[panel]"
+vision-android-agent-panel       # opens http://127.0.0.1:8765 with a one-time link
+```
+
+The panel listens on `127.0.0.1` only and unlocks with the link printed in the terminal.
+Credentials are write-only: the page never shows them again, and "Remember" keeps them in the
+system keyring (Windows Credential Manager, macOS Keychain), never in a file. "Save to .env"
+writes the settings, never a secret. Details:
+[docs/architecture.md § 9](docs/architecture.md#9-control-panel).
+
+### Model
+
 By default the model is `claude-sonnet-5-5` at `medium` effort, with server-side fallbacks on:
 if a safety classifier declines a request, the API retries it on a fallback model in the same
 call. `BOT_FALLBACKS=false` turns that off.
@@ -112,21 +131,25 @@ ruff check . && mypy             # lint and strict type checking
 - A **fake SDK client** checks the request (strict tools, one action per turn, effort, caching,
   fallbacks) and that the history stays append-only.
 - The **ADB layer** runs real subprocesses with the Python interpreter standing in for `adb`:
-  timeouts kill the process, and a secret's stderr is redacted.
+  timeouts kill the process, a secret's stderr is redacted, and adb never inherits a secret.
+- The **control panel** runs under Starlette's test client with an in-memory keyring: access
+  control, write-only secrets, `.env` writing, start and stop, the live event stream.
 
 ## Status
 
 Implemented and covered by offline tests. Not yet validated on a real device; next on the list
 is a recorded run on an Android emulator against a demo app. Known limitations (ASCII-only
 input, no OTP, the login visible on screenshots after typing) are listed in
-[docs/architecture.md § 10](docs/architecture.md#10-known-limitations-and-backlog).
+[docs/architecture.md § 11](docs/architecture.md#11-known-limitations-and-backlog).
 
 ## Project layout
 
 ```
 src/vision_android_agent/
-  cli.py           entry point, device hardening, exit codes
-  orchestrator.py  the loop and the tool dispatch
+  cli.py           entry point
+  panel.py         local control panel (panel_assets/: the page)
+  runner.py        one run: device hardening, cleanup, exit codes
+  orchestrator.py  the loop, the tool dispatch, live-view events
   agent.py         Claude client, system prompt, tool schemas, history
   guard.py         the barrier between the model and the secrets
   adb.py           ADB commands

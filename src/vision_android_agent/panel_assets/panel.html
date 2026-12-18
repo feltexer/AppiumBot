@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vision-android-agent · control panel</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">vision-android-agent</span>
+      <span class="brand-sub">control panel</span>
+      <span class="version" id="version"></span>
+    </div>
+    <div class="run-controls">
+      <span class="pill" id="status-pill" data-status="idle">Idle</span>
+      <button class="primary" id="run-button" type="button">Run</button>
+      <button class="danger" id="stop-button" type="button" disabled>Stop</button>
+    </div>
+  </header>
+
+  <div class="banner hidden" id="banner" role="status"></div>
+
+  <main class="layout">
+    <section class="column config" aria-label="Configuration">
+      <div class="card">
+        <div class="card-head">
+          <h2>Credentials</h2>
+          <span class="muted small">write-only</span>
+        </div>
+        <p class="hint">
+          A saved value is never shown again and never sent back to this page.
+          The model sees placeholders only.
+        </p>
+        <div id="secrets"></div>
+        <label class="check" id="remember-label">
+          <input type="checkbox" id="remember">
+          <span>Remember in <b id="keyring-name">the system keyring</b></span>
+        </label>
+        <div class="actions">
+          <button id="save-secrets" type="button">Save credentials</button>
+          <span class="msg" id="secrets-msg" role="status"></span>
+        </div>
+      </div>
+
+      <form class="card" id="settings-form" autocomplete="off">
+        <div class="card-head">
+          <h2>Settings</h2>
+          <span class="muted small mono" id="env-file"></span>
+        </div>
+        <div id="settings"></div>
+        <div class="actions">
+          <button id="apply-settings" type="button">Apply</button>
+          <button id="save-settings" type="button" class="ghost">Save to .env</button>
+          <span class="msg" id="settings-msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="column screen-column" aria-label="Device screen">
+      <div class="card screen-card">
+        <div class="card-head">
+          <h2>Screen</h2>
+          <span class="muted small" id="screen-size"></span>
+        </div>
+        <div class="screen" id="screen">
+          <div class="screen-empty" id="screen-empty">No screenshot yet. Press Run.</div>
+        </div>
+        <div class="now" id="now">
+          <div class="now-step" id="now-step">Waiting</div>
+          <div class="now-action mono" id="now-action"></div>
+          <div class="now-note" id="now-note"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="column activity" aria-label="Activity">
+      <div class="card activity-card">
+        <div class="tabs" role="tablist">
+          <button class="tab active" type="button" role="tab" data-tab="steps">Steps <span class="count" id="steps-count">0</span></button>
+          <button class="tab" type="button" role="tab" data-tab="log">Log</button>
+        </div>
+        <div class="tab-panel" id="tab-steps">
+          <ol class="steps" id="steps"></ol>
+          <div class="empty-note" id="steps-empty">Each step will appear here with the screenshot the model acted on.</div>
+        </div>
+        <div class="tab-panel hidden" id="tab-log">
+          <div class="log mono" id="log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="overlay hidden" id="locked">
+    <div class="overlay-box">
+      <h2>Panel locked</h2>
+      <p>Open the link printed in the terminal where the panel runs. Each start of the panel makes a new link.</p>
+    </div>
+  </div>
+</body>
+</html>

@@ -7,7 +7,7 @@ import os
 import re
 
 from vision_android_agent.adb import AdbEngine
-from vision_android_agent.config import SECRET_PLACEHOLDERS
+from vision_android_agent.config import SECRET_PLACEHOLDERS, SENSITIVE_ENV
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +65,8 @@ class SecretGuard:
 
     @staticmethod
     def redact(text: str) -> str:
-        """Replace every real secret value in the text, for logging."""
-        for env_name in SECRET_PLACEHOLDERS.values():
+        """Replace every real secret value in the text (the API key too), for logging."""
+        for env_name in SENSITIVE_ENV:
             value = os.getenv(env_name)
             if value and len(value) >= MIN_LEAK_CHECK_LEN:
                 text = text.replace(value, "<redacted>")

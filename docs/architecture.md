@@ -16,9 +16,10 @@ default a login. Claude makes the decisions through tool use; the actions run th
 - an async ADB engine: screenshot → base64, tap, swipe, key events, text input;
 - a Claude vision client with a system prompt and strict tool schemas;
 - an orchestrator: the loop "screenshot → decision → action" until `finish_task` or `report_blocked`;
-- a zero-trust barrier: the model never receives the real login, password or tokens.
+- a zero-trust barrier: the model never receives the real login, password or tokens;
+- a local control panel: credentials, settings, start and stop, a live view of the run ([§ 9](#9-control-panel)).
 
-**Out of scope** (see [§ 10](#10-known-limitations-and-backlog)): two-factor codes, masking the
+**Out of scope** (see [§ 11](#11-known-limitations-and-backlog)): two-factor codes, masking the
 login on screenshots, non-ASCII input.
 
 ## 2. Architecture
@@ -45,17 +46,20 @@ Everything that goes to the API (prompt, history, tool results, logs) holds plac
 ### Modules
 
 All in [`src/vision_android_agent/`](../src/vision_android_agent/). Dependencies point one way:
-`cli → orchestrator → agent, guard → adb → screen`, and every module may use `config`.
+`cli, panel → runner → orchestrator → agent, guard → adb → screen`, and every module may use
+`config`.
 
 | File | Responsibility | Key names |
 |---|---|---|
-| `config.py` | Environment variables, validation, the placeholder table. Never reads the secrets | `Settings`, `SECRET_PLACEHOLDERS`, `missing_secrets()` |
+| `config.py` | Environment variables, validation, the placeholder table. Never reads the secrets | `Settings`, `Settings.from_mapping()`, `SECRET_PLACEHOLDERS`, `SENSITIVE_ENV`, `missing_secrets()` |
 | `screen.py` | Screenshot downscaling and encoding, coordinate mapping | `ScreenFrame`, `encode_frame()` |
 | `adb.py` | Device commands. No agent logic | `AdbEngine`, `quote_for_input_text()` |
 | `agent.py` | Claude client, system prompt, tool schemas, history | `VisionAgent`, `SYSTEM_PROMPT`, `TOOLS` |
 | `guard.py` | The barrier between the model and the secrets | `SecretGuard`, `SecurityViolation` |
-| `orchestrator.py` | The loop and the tool dispatch | `Orchestrator`, `RunOutcome` |
-| `cli.py` | Entry point, device hardening, exit codes | `main()` |
+| `orchestrator.py` | The loop, the tool dispatch, events for a live view | `Orchestrator`, `RunOutcome`, `RunEvent` |
+| `runner.py` | One run: device hardening, the loop, cleanup, failures mapped to exit codes. Shared by the CLI and the panel | `run_agent()`, `RunReport` |
+| `cli.py` | Entry point | `main()` |
+| `panel.py`, `panel_assets/` | The local control panel ([§ 9](#9-control-panel)) | `create_app()`, `PanelState`, `EventHub` |
 
 ## 3. The orchestrator loop
 
@@ -131,9 +135,11 @@ never reaches the history or the logs.
 | The model glues a secret to other data | A placeholder is accepted only as the whole argument | `SecretGuard.resolve` |
 | The password shows in the command line of `adb` on the host | `input text` goes to the device shell through **stdin**, not as an argument | `AdbEngine.input_text` |
 | The password ends up in an error message | For secrets, ADB's `stderr` becomes `<redacted>`; escaping errors never quote the text | `AdbEngine._run`, `quote_for_input_text` |
-| A leaked secret in the model's output ends up in the log | Tool calls and blocked reasons are logged through `SecretGuard.redact()` | `Orchestrator.run` |
-| The last typed password character shows on a screenshot | `settings put system show_password 0` for the run (restored afterwards); after a secret the screenshot waits `SECRET_SETTLE_SEC` | `cli.run`, `Orchestrator.run` |
-| Request bodies with screenshots end up in the logs | `httpx` / `httpx2` / `httpcore` / `anthropic` loggers forced to `WARNING` | `cli.run` |
+| A leaked secret in the model's output ends up in the log | Tool calls and blocked reasons are logged through `SecretGuard.redact()`, which also covers the API key | `Orchestrator.run` |
+| A child process inherits the secrets (the adb server is a daemon that outlives the run) | adb gets the environment without `SENSITIVE_ENV` | `adb.child_environment` |
+| The last typed password character shows on a screenshot | `settings put system show_password 0` for the run (restored afterwards, also when the run is cancelled); after a secret the screenshot waits `SECRET_SETTLE_SEC` | `runner.run_agent`, `Orchestrator.run` |
+| Request bodies with screenshots end up in the logs | `httpx` / `httpx2` / `httpcore` / `anthropic` loggers forced to `WARNING` | `runner.configure_logging` |
+| The control panel as a way in | Localhost only, a one-time link, write-only secrets: see [§ 9.2](#92-security) | `panel.py` |
 | The model loops or insists on a forbidden action | `MAX_STEPS` and `MAX_SECURITY_VIOLATIONS` | `Orchestrator.run` |
 | An injected key code runs shell commands on the device | Only `KEYCODE_[A-Z0-9_]+` passes, and the model may press only `BACK` and `ENTER` | `AdbEngine.press_keys`, `PRESSABLE_KEYS` |
 | The API key in the code | The SDK reads `ANTHROPIC_API_KEY` or an `ant auth login` profile; `.env` is git-ignored | `VisionAgent.__init__` |
@@ -148,6 +154,8 @@ never reaches the history or the logs.
   variable is mandatory.
 - **Python strings are immutable.** A secret cannot be reliably wiped from the process memory;
   `del` only drops the reference.
+- **Same-user processes** can read the agent's memory and environment, where the secrets live
+  during a run (CLI or panel). The panel does not defend against malware running as the user.
 - **On the device** the `input` process briefly holds the secret in its argv. On Android 7+ other
   apps cannot read `/proc`, but a rooted device is not protected.
 
@@ -231,10 +239,11 @@ first user message.
 | Key events | `adb shell input keyevent KEYCODE_…` | Several codes in one command; each is validated |
 | Text input | `adb shell` + stdin: `input text '<escaped>'` | The secret never reaches the host's argv |
 | Focused package | `adb shell dumpsys window` | `mCurrentFocus` first, then `mFocusedApp` (for pop-up windows) |
+| Device list (panel) | `adb devices` | Without `-s SERIAL` |
 | Password characters | `settings get/put/delete system show_password` | The original value is restored in `finally` |
 
 Every call is async (`asyncio.create_subprocess_exec`, no host shell) with the `ADB_TIMEOUT_SEC`
-timeout; on timeout the process is killed. For several devices set `ADB_SERIAL`.
+timeout; on timeout the process is killed. adb runs with the environment minus `SENSITIVE_ENV`. For several devices set `ADB_SERIAL`.
 
 **Escaping for `input text`** (`quote_for_input_text`):
 - a space → `%s` (as `input text` requires);
@@ -246,7 +255,8 @@ timeout; on timeout the process is killed. For several devices set `ADB_SERIAL`.
 ## 8. Configuration
 
 Every parameter comes from `.env` (template: [.env.example](../.env.example)) or from environment
-variables; environment variables win over `.env`.
+variables; environment variables win over `.env`. The control panel edits the same settings, checks
+them with the same rules (`Settings.from_mapping()`) and can write them back to `.env`.
 
 > Model variables use the `BOT_` prefix: Claude Code sets `CLAUDE_EFFORT` and other `CLAUDE_*`
 > variables itself, and an agent started from its terminal would pick them up.
@@ -278,7 +288,68 @@ variables; environment variables win over `.env`.
 To find `APP_PACKAGE`, open the app and run `adb shell dumpsys window | grep mCurrentFocus`
 (Windows: `findstr`).
 
-## 9. Verification
+## 9. Control panel
+
+`vision-android-agent-panel` (install with `pip install -e ".[panel]"`) serves a local page to set
+the credentials and settings, start and stop a run, and watch it live: the screenshot the model
+sees with a marker where it taps or swipes, each step with the model's note and the result it got
+back, and the log.
+
+```
+ browser ──HTTP, SSE──► panel.py: Starlette on 127.0.0.1 ──► runner.run_agent() ──► Orchestrator
+    ▲                        │ secrets → os.environ (read by SecretGuard)                 │
+    └──── events ◄──── EventHub ◄──────────── RunEvent, log records (redacted) ◄─────────┘
+```
+
+The panel runs the agent in its own event loop as an asyncio task, through the same `run_agent()`
+as the CLI. Starlette, uvicorn and keyring are pure Python, an optional extra; the page is plain
+HTML, CSS and JS with no build step and nothing loaded from a CDN.
+
+### 9.1 API
+
+| Route | Method | What it does |
+|---|---|---|
+| `/` | GET | The page. `/?token=…` trades the one-time token for a cookie and redirects to `/` |
+| `/api/state` | GET | Status, last report, the settings form, the secrets as names and flags |
+| `/api/secrets` | POST | `{values: {NAME: value}, remember}`: validate, put into the process environment, optionally into the keyring |
+| `/api/secrets/forget` | POST | `{names: [...]}`: remove from the process and the keyring |
+| `/api/settings` | POST | `{values, save}`: validate with `Settings.from_mapping()`, optionally write to `.env` |
+| `/api/devices` | GET | `adb devices`, for the device list |
+| `/api/run`, `/api/stop` | POST | Start a run as a task; cancel it |
+| `/api/events` | GET | Server-sent events: `status`, `log`, `screen`, `action`, `result` |
+
+### 9.2 Security
+
+| Threat | Defence |
+|---|---|
+| Another machine reaches the panel | It listens on `127.0.0.1` only; there is no option to change that |
+| A website open in the browser calls the API (CSRF) | The cookie is `SameSite=Strict`, so a cross-site request carries none. State-changing requests must also be `application/json` (cross-origin, that needs a CORS preflight the panel never allows) with a matching `Origin` |
+| DNS rebinding: a hostile domain that resolves to 127.0.0.1 | The `Host` header must be `127.0.0.1` or `localhost` |
+| An old tab or another local web app reuses access | Each start makes a new 256-bit token; the cookie is `HttpOnly` and its name includes the port |
+| A secret read back from the panel | Secrets are write-only: responses and events carry the name, whether it is set and where it came from (environment, keyring, panel), never the value |
+| A secret in a log line, an event or an error | Everything sent to the page goes through `SecretGuard.redact()`; validation errors name the variable, never the value; uvicorn's access log is off (it would carry the token) |
+| Remembered secrets on disk | "Remember" uses the system keyring (Windows Credential Manager, macOS Keychain, Secret Service), encrypted for the user account. The panel never writes a secret to a file; "Save to .env" writes the settings only and leaves the other lines as they are |
+| The browser inherits the secrets | The browser is opened before `.env` and the keyring are loaded; adb gets an environment without them |
+| Markup or script injected through screen text (the model's notes, log lines) | The page inserts server text with `textContent` only; the CSP is `default-src 'self'` with no inline script or style, and `frame-ancestors 'none'` |
+| A secret or a setting changed in the middle of a run | Refused while a run is in progress (`409`) |
+| Stop or Ctrl+C leaves the device without the password-preview setting | Cancelling the run task runs `run_agent()`'s `finally`, which restores `show_password`; on shutdown the server cancels the run and waits for it |
+
+**Precedence of secrets:** process environment, then `.env`, then the keyring. The panel shows the
+source of each value. "Forget" removes a value from the process and from the keyring; a value that
+comes from `.env` returns on the next start until it is removed from the file.
+
+**Residual:** the one-time link is printed in the terminal and may stay in the browser history
+(valid until the panel stops); same-user processes are out of scope ([§ 4.4](#44-residual-risks)).
+
+### 9.3 Live view
+
+The orchestrator emits `ScreenEvent` (every screenshot, as the model sees it), `ActionEvent` (the
+step, the redacted call, the screenshot points it touches, the model's note) and `ResultEvent` (the
+summary the model gets back). `EventHub` fans them out over server-sent events together with the
+log records. A slow page loses its oldest events, so the run never waits for a browser. A page that
+connects or reconnects first gets the current status, the last 500 log lines and the latest step.
+
+## 10. Verification
 
 The test suite (`pytest`) needs no device, network or API key:
 
@@ -290,13 +361,20 @@ The test suite (`pytest`) needs no device, network or API key:
 | `SecretGuard` | Every rule of § 4.2, the focus check, the one-time warning, redaction |
 | The loop | A scripted agent and a fake device: a full login in which neither the model nor the log ever sees a secret, a leaked secret, the focus check, the violation limit, every tool, failed actions, refusals, the step limit |
 | The Claude client | A fake SDK client: strict schemas, fallbacks and the beta flag, effort, caching, the tool-result shapes, answers to extra tool calls, the append-only history |
-| Configuration | Defaults, parsing, every validation error, no secrets in `repr(Settings)` |
+| Configuration | Defaults, parsing, every validation error, `from_mapping()`, no secrets in `repr(Settings)` |
+| One run | `run_agent()` with a fake device and a scripted agent: exit codes 0–3, the device setting restored after success, a failure and a cancellation |
+| Child processes | The secrets are not in adb's environment (a real subprocess checks) |
+| Live-view events | The event sequence of a run, the touched points, no secret in any event, a failing listener does not stop the run |
+| The control panel | Starlette's test client and an in-memory keyring: locked without the link, cookie flags, a foreign `Host`, cross-origin and non-JSON writes, security headers; no secret in any response, validation without echo, keyring save, load and forget, environment over keyring; settings checked by the CLI rules, `.env` written without secrets; run, stop, shutdown during a run, a crashing run; the event hub's replay, dropping and redaction |
 
-**Not verified yet:** a real device (in particular, sending the command to `adb shell` through
+The panel page was also checked in headless Chrome against a fake run that streamed real
+emulator screenshots (no taps): rendering, markers, the step list, stop, dark and light themes.
+
+**Not verified yet:** a real run started from the panel; a real device (in particular, sending the command to `adb shell` through
 stdin on every adb version; a hang would end in the `ADB_TIMEOUT_SEC` timeout) and real model
 behaviour (tap accuracy on a particular app).
 
-## 10. Known limitations and backlog
+## 11. Known limitations and backlog
 
 | # | Limitation | Proposal |
 |---|---|---|
@@ -306,11 +384,12 @@ behaviour (tap accuracy on a particular app).
 | 4 | `clear_field` works on the current line of a multi-line field | Select all with `input keycombination` (Android 13+) before deleting |
 | 5 | The history grows by one screenshot per step | For long scenarios, server-side context editing of old `tool_result` blocks |
 | 6 | Not run on a real device | A recorded run on an Android emulator against a demo app |
+| 7 | Credentials remembered by the panel are in the keyring, which the CLI does not read | Let the CLI fill missing secrets from the keyring too |
 
 Done since the first version: swipe and scrolling, `BACK` / `ENTER`, `clear_field`,
-`report_blocked`, the automated test suite, redaction of tool calls in the log.
+`report_blocked`, the automated test suite, redaction of tool calls in the log, the control panel.
 
-## 11. Decision log
+## 12. Decision log
 
 | Decision | Alternative | Why |
 |---|---|---|
@@ -324,3 +403,7 @@ Done since the first version: swipe and scrolling, `BACK` / `ENTER`, `clear_fiel
 | `report_blocked` as a tool | A text answer as the stop signal | An explicit, structured reason; a text answer still ends the run as a fallback |
 | `BACK` and `ENTER` only | Any key code | `HOME` and others would take the agent out of the app; fewer keys, smaller attack surface |
 | The `BOT_` prefix for model variables | `CLAUDE_*` | Conflicts with Claude Code's own variables |
+| A local web panel: Starlette, uvicorn, plain JS | Streamlit, NiceGUI, Tkinter, FastAPI | Runs in the agent's own event loop; pure-Python dependencies; no build step; a strict CSP is possible; a handful of routes need no request models |
+| Server-sent events for the live view | WebSocket | The stream is one-way; no extra server dependency; the browser reconnects by itself |
+| Panel secrets in `os.environ`, "remember" in the keyring | A separate secret store read by the guard | `SecretGuard` and the CLI stay as they are; the keyring is encrypted per user and is never a file next to the code |
+| One-time token traded for a `SameSite=Strict` cookie | The token on every request | The token leaves the address bar after the first request; cross-site requests carry no credentials |

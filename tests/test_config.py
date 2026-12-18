@@ -57,6 +57,7 @@ def test_values_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         ("ACTION_DELAY_SEC", "soon", "ACTION_DELAY_SEC must be a number"),
         ("BOT_FALLBACKS", "maybe", "BOT_FALLBACKS must be a boolean"),
         ("SCREENSHOT_MAX_EDGE", "4000", "SCREENSHOT_MAX_EDGE must be in"),
+        ("LOG_LEVEL", "chatty", "LOG_LEVEL must be one of"),
     ],
 )
 def test_invalid_values_are_rejected(
@@ -78,3 +79,17 @@ def test_missing_secrets_names_the_variables(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("APP_LOGIN", "alice")
 
     assert missing_secrets() == ["APP_PASSWORD"]
+
+
+def test_from_mapping_reads_only_the_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_STEPS", "99")
+
+    settings = Settings.from_mapping({"MAX_STEPS": "12", "BOT_EFFORT": "", "APP_PASSWORD": "x"})
+
+    assert settings.max_steps == 12
+    assert settings.claude_effort == "medium"  # blank means the default
+
+
+def test_from_mapping_validates_like_from_env() -> None:
+    with pytest.raises(ConfigError, match="MAX_STEPS must be in"):
+        Settings.from_mapping({"MAX_STEPS": "1000"})

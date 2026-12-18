@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from vision_android_agent.adb import AdbEngine, AdbError, quote_for_input_text
+from vision_android_agent.adb import AdbEngine, AdbError, child_environment, quote_for_input_text
 
 
 @pytest.mark.parametrize(
@@ -37,13 +37,23 @@ def test_text_that_input_text_cannot_type_is_rejected(text: str, message: str) -
 class RecordingAdb(AdbEngine):
     """Records what would be sent to adb instead of starting it."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, output: bytes = b"") -> None:
+        super().__init__(serial="emulator-5554")
         self.runs: list[tuple[tuple[str, ...], bytes | None, bool]] = []
+        self.unscoped: list[tuple[str, ...]] = []
+        self._output = output
 
-    async def _run(self, *args: str, stdin: bytes | None = None, sensitive: bool = False) -> bytes:
+    async def _run(
+        self,
+        *args: str,
+        stdin: bytes | None = None,
+        sensitive: bool = False,
+        scoped: bool = True,
+    ) -> bytes:
         self.runs.append((args, stdin, sensitive))
-        return b""
+        if not scoped:
+            self.unscoped.append(args)
+        return self._output
 
 
 async def test_gestures_build_shell_commands() -> None:
@@ -120,3 +130,36 @@ async def test_a_missing_adb_is_reported() -> None:
 
     with pytest.raises(AdbError, match="not found"):
         await adb.ensure_device()
+
+
+async def test_devices_lists_every_device_without_the_serial() -> None:
+    adb = RecordingAdb(
+        b"* daemon not running; starting now at tcp:5037\n"
+        b"List of devices attached\n"
+        b"emulator-5554\tdevice\n"
+        b"R58M1234\tunauthorized\n\n"
+    )
+
+    assert await adb.devices() == [("emulator-5554", "device"), ("R58M1234", "unauthorized")]
+    assert adb.unscoped == [("devices",)]
+
+
+def test_adb_never_inherits_the_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_PASSWORD", "hunter22")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("ANDROID_HOME", "/sdk")
+
+    env = child_environment()
+
+    assert "APP_PASSWORD" not in env
+    assert "ANTHROPIC_API_KEY" not in env
+    assert env["ANDROID_HOME"] == "/sdk"
+
+
+async def test_the_adb_process_runs_without_the_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_PASSWORD", "hunter22")
+    adb = AdbEngine(adb_path=sys.executable)
+
+    output = await adb._run("-c", "import os; print(os.environ.get('APP_PASSWORD', 'absent'))")
+
+    assert output.strip() == b"absent"

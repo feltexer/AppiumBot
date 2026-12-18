@@ -70,3 +70,9 @@ def test_redact_hides_every_real_value(secrets: None) -> None:
     text = f"login={LOGIN} password={PASSWORD}"
 
     assert SecretGuard.redact(text) == "login=<redacted> password=<redacted>"
+
+
+def test_redact_hides_the_api_key_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-key")
+
+    assert SecretGuard.redact("key sk-ant-api-key") == "key <redacted>"
