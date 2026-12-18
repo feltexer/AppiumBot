@@ -132,7 +132,7 @@ class Field:
 
 FIELDS: tuple[Field, ...] = (
     Field("TASK_SKILL", "task_skill", "Skill", "Task", "select", TASK_SKILLS),
-    Field("TASK_GOAL", "task_goal", "Task", "Task", "textarea"),
+    Field("TASK_GOAL", "task_goal", "Goal", "Task", "textarea"),
     Field(
         "APP_PACKAGE",
         "app_package",
@@ -141,8 +141,6 @@ FIELDS: tuple[Field, ...] = (
         help="Credentials are typed only while this app has the focus.",
     ),
     Field("ADB_SERIAL", "adb_serial", "Device", "Device", "device"),
-    Field("ADB_PATH", "adb_path", "adb executable", "Device"),
-    Field("ADB_TIMEOUT_SEC", "adb_timeout_sec", "ADB command timeout, s", "Device", "number"),
     Field("BOT_MODEL", "claude_model", "Model", "Model"),
     Field("BOT_EFFORT", "claude_effort", "Effort", "Model", "select", EFFORT_LEVELS),
     Field("BOT_MAX_TOKENS", "claude_max_tokens", "Max tokens per answer", "Model", "number"),
@@ -154,6 +152,8 @@ FIELDS: tuple[Field, ...] = (
         "bool",
         help="Retry on a fallback model when a safety classifier declines.",
     ),
+    Field("ADB_PATH", "adb_path", "ADB executable", "Advanced"),
+    Field("ADB_TIMEOUT_SEC", "adb_timeout_sec", "ADB command timeout, s", "Advanced", "number"),
     Field("MAX_STEPS", "max_steps", "Step limit", "Advanced", "number"),
     Field(
         "MAX_SECURITY_VIOLATIONS",

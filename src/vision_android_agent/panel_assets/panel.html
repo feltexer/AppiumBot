@@ -10,85 +10,88 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-name">vision-android-agent</span>
-      <span class="brand-sub">control panel</span>
-      <span class="version" id="version"></span>
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div class="brand-text">
+        <h1>Android control panel</h1>
+        <div class="brand-meta"><span>vision-android-agent</span><span id="version"></span></div>
+      </div>
     </div>
     <div class="run-controls">
-      <span class="pill" id="status-pill" data-status="idle">Idle</span>
-      <button class="primary" id="run-button" type="button">Run</button>
-      <button class="danger" id="stop-button" type="button" disabled>Stop</button>
+      <span class="pill" id="status-pill" data-status="idle" role="status">Idle</span>
+      <button class="primary run-button" id="run-button" type="button" disabled>Run</button>
+      <button class="stop-button" id="stop-button" type="button" disabled>Stop</button>
     </div>
   </header>
 
   <div class="banner hidden" id="banner" role="status"></div>
 
   <main class="layout">
-    <section class="column config" aria-label="Configuration">
-      <div class="card">
-        <div class="card-head">
-          <h2>Credentials</h2>
-          <span class="muted small">write-only</span>
+    <section class="pane setup-pane" aria-label="Run setup">
+      <div class="pane-head">
+        <div class="tabs" role="tablist" aria-label="Run setup" data-tabs>
+          <button class="tab" type="button" role="tab" id="settings-tab" aria-selected="true" aria-controls="tab-settings">Settings</button>
+          <button class="tab" type="button" role="tab" id="credentials-tab" aria-selected="false" aria-controls="tab-credentials" tabindex="-1">Credentials</button>
         </div>
-        <p class="hint">
-          A saved value is never shown again and never sent back to this page.
-          The model sees placeholders only.
-        </p>
-        <div id="secrets"></div>
-        <label class="check" id="remember-label">
-          <input type="checkbox" id="remember">
-          <span>Remember in <b id="keyring-name">the system keyring</b></span>
-        </label>
-        <div class="actions">
-          <button id="save-secrets" type="button">Save credentials</button>
+      </div>
+
+      <div class="setup-content" id="tab-settings" role="tabpanel" aria-labelledby="settings-tab">
+        <form class="setup-form" id="settings-form" autocomplete="off">
+          <div class="setup-fields" id="settings"></div>
+          <div class="setup-footer">
+            <div class="actions">
+              <button id="apply-settings" type="button">Apply</button>
+              <button id="save-settings" type="button" class="ghost">Save to .env</button>
+            </div>
+            <span class="msg" id="settings-msg" role="status"></span>
+            <span class="env-file mono" id="env-file"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="setup-content hidden" id="tab-credentials" role="tabpanel" aria-labelledby="credentials-tab">
+        <div class="setup-fields">
+          <p class="hint">Credentials are write-only. The model uses placeholders when signing in.</p>
+          <div id="secrets"></div>
+          <label class="check" id="remember-label">
+            <input type="checkbox" id="remember">
+            <span>Remember in <b id="keyring-name">the system keyring</b></span>
+          </label>
+        </div>
+        <div class="setup-footer">
+          <div class="actions"><button id="save-secrets" type="button">Save credentials</button></div>
           <span class="msg" id="secrets-msg" role="status"></span>
         </div>
       </div>
-
-      <form class="card" id="settings-form" autocomplete="off">
-        <div class="card-head">
-          <h2>Settings</h2>
-          <span class="muted small mono" id="env-file"></span>
-        </div>
-        <div id="settings"></div>
-        <div class="actions">
-          <button id="apply-settings" type="button">Apply</button>
-          <button id="save-settings" type="button" class="ghost">Save to .env</button>
-          <span class="msg" id="settings-msg" role="status"></span>
-        </div>
-      </form>
     </section>
 
-    <section class="column screen-column" aria-label="Device screen">
-      <div class="card screen-card">
-        <div class="card-head">
-          <h2>Screen</h2>
-          <span class="muted small" id="screen-size"></span>
-        </div>
-        <div class="screen" id="screen">
-          <div class="screen-empty" id="screen-empty">No screenshot yet. Press Run.</div>
-        </div>
-        <div class="now" id="now">
-          <div class="now-step" id="now-step">Waiting</div>
-          <div class="now-action mono" id="now-action"></div>
-          <div class="now-note" id="now-note"></div>
-        </div>
+    <section class="pane monitor-pane" aria-labelledby="screen-heading">
+      <div class="pane-head monitor-head">
+        <h2 id="screen-heading">Device screen</h2>
+        <span class="screen-size mono" id="screen-size"></span>
+      </div>
+      <div class="screen" id="screen">
+        <div class="screen-empty">Run a task to see the device screen.</div>
+      </div>
+      <div class="now" id="now">
+        <div class="now-step" id="now-step">No actions yet</div>
+        <div class="now-action mono" id="now-action"></div>
+        <div class="now-note" id="now-note"></div>
       </div>
     </section>
 
-    <section class="column activity" aria-label="Activity">
-      <div class="card activity-card">
-        <div class="tabs" role="tablist">
-          <button class="tab active" type="button" role="tab" data-tab="steps">Steps <span class="count" id="steps-count">0</span></button>
-          <button class="tab" type="button" role="tab" data-tab="log">Log</button>
+    <section class="pane activity-pane" aria-label="Run activity">
+      <div class="pane-head">
+        <div class="tabs" role="tablist" aria-label="Run activity" data-tabs>
+          <button class="tab" type="button" role="tab" id="steps-tab" aria-selected="true" aria-controls="tab-steps">Steps <span class="count mono" id="steps-count">0</span></button>
+          <button class="tab" type="button" role="tab" id="log-tab" aria-selected="false" aria-controls="tab-log" tabindex="-1">Log</button>
         </div>
-        <div class="tab-panel" id="tab-steps">
-          <ol class="steps" id="steps"></ol>
-          <div class="empty-note" id="steps-empty">Each step will appear here with the screenshot the model acted on.</div>
-        </div>
-        <div class="tab-panel hidden" id="tab-log">
-          <div class="log mono" id="log"></div>
-        </div>
+      </div>
+      <div class="activity-content" id="tab-steps" role="tabpanel" aria-labelledby="steps-tab" tabindex="0">
+        <ol class="steps" id="steps"></ol>
+        <p class="empty-note" id="steps-empty">Steps and their screenshots appear here during a run.</p>
+      </div>
+      <div class="activity-content hidden" id="tab-log" role="tabpanel" aria-labelledby="log-tab" tabindex="0">
+        <div class="log mono" id="log"></div>
       </div>
     </section>
   </main>

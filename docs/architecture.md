@@ -307,6 +307,11 @@ The panel runs the agent in its own event loop as an asyncio task, through the s
 as the CLI. Starlette, uvicorn and keyring are pure Python, an optional extra; the page is plain
 HTML, CSS and JS with no build step and nothing loaded from a CDN.
 
+On desktop, the device preview sits between run setup and activity. Setup has separate Settings
+and Credentials tabs. Activity has Steps and Log tabs. On narrow screens the panes stack and Run
+and Stop stay visible in the header. The panel follows the browser's light or dark preference,
+and both tab groups support keyboard navigation.
+
 ### 9.1 API
 
 | Route | Method | What it does |
@@ -369,12 +374,32 @@ The test suite (`pytest`) needs no device, network or API key:
 | Live-view events | The event sequence of a run, the touched points, no secret in any event, a failing listener does not stop the run |
 | The control panel | Starlette's test client and an in-memory keyring: locked without the link, cookie flags, a foreign `Host`, cross-origin and non-JSON writes, security headers; no secret in any response, validation without echo, keyring save, load and forget, environment over keyring; settings checked by the CLI rules, `.env` written without secrets; run, stop, shutdown during a run, a crashing run; the event hub's replay, dropping and redaction |
 
-The panel page was also checked in headless Chrome against a fake run that streamed real
-emulator screenshots (no taps): rendering, markers, the step list, stop, dark and light themes.
+### 10.1 Control panel browser checks
 
-**Not verified yet:** a real run started from the panel; a real device (in particular, sending the command to `adb shell` through
-stdin on every adb version; a hang would end in the `ADB_TIMEOUT_SEC` timeout) and real model
-behaviour (tap accuracy on a particular app).
+The [Playwright smoke test](../.agents/skills/webapp-testing/scripts/panel_smoke.py) serves the
+Starlette panel on a temporary loopback port and uses a scripted runner, a fake device list, and
+an in-memory keyring. Both cases verify the unlock redirect, skill selection and applied
+settings, a screenshot and tap marker, the streamed step result, and a layout without horizontal
+overflow.
+
+| Headless Chromium viewport | Theme | Recorded result |
+|---|---|---|
+| 1440 × 900 | Dark | Passed. The scripted run reached **Success**. |
+| 390 × 844 | Light | Passed. **Stop** cancelled the scripted run and the panel showed **Stopped**. |
+
+The panel refresh also passed Ruff and mypy. All 121 pytest tests passed against the built wheel,
+including the packaged panel assets and Android skills. The layout review in Chrome covered
+viewport widths from 320 to 1440 pixels, keyboard tab switching, and the step and log views. A
+live run from the panel on an Android device remains to be verified, including ADB text input
+and model tap accuracy.
+
+To reproduce the browser check with Playwright and Chromium installed, run this from the
+repository root. Add `--screenshots DIRECTORY` to save a PNG for each viewport. Setup and browser
+options are in the [webapp-testing skill](../.agents/skills/webapp-testing/SKILL.md).
+
+```bash
+python .agents/skills/webapp-testing/scripts/panel_smoke.py
+```
 
 ## 11. Known limitations and backlog
 

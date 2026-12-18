@@ -1,0 +1,148 @@
+"""Exercise the local control panel with Playwright and a scripted Android run."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import socket
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from playwright.async_api import Page, async_playwright, expect
+
+from vision_android_agent.config import Settings
+from vision_android_agent.orchestrator import ActionEvent, EventSink, ResultEvent, ScreenEvent
+from vision_android_agent.panel import FIELD_BY_NAME, HOST, PANEL_SECRETS, PanelState, create_app
+from vision_android_agent.runner import EXIT_SUCCESS, RunReport
+from vision_android_agent.screen import encode_frame
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
+    # The script lives outside the tests package. Reuse its in-memory fixture and frame.
+    sys.path.insert(0, str(REPO_ROOT))
+    from tests.helpers import blank_png
+    from tests.test_panel import MemoryStore
+
+    frame = encode_frame(blank_png(320, 640), 640)
+
+    async def devices(_settings: Settings) -> list[tuple[str, str]]:
+        return [("playwright-device", "device")]
+
+    async def runner(settings: Settings, sink: EventSink) -> RunReport:
+        sink(ScreenEvent(frame))
+        sink(
+            ActionEvent(
+                1, settings.max_steps, "tap_coordinates(x=120, y=195)", ((120, 195),), "Demo tap"
+            )
+        )
+        sink(ResultEvent(1, "Tapped (120, 195)", False))
+        await finish.wait()
+        return RunReport(EXIT_SUCCESS, "Demo run completed")
+
+    state = PanelState(env_file=env_file, store=MemoryStore(), runner=runner, list_devices=devices)
+    state.values["TASK_SKILL"] = "open-screen"
+    return state
+
+
+async def check_panel(
+    page: Page, origin: str, token: str, finish: asyncio.Event, *, stop: bool
+) -> None:
+    page_errors: list[str] = []
+    page.on("pageerror", lambda error: page_errors.append(error.message))
+    await page.goto(f"{origin}/?token={token}")
+    await expect(page).to_have_url(f"{origin}/")
+
+    skill = page.get_by_label("Skill", exact=True)
+    await expect(skill).to_be_visible()
+    await expect(page.get_by_role("option", name="playwright-device")).to_have_count(1)
+    await skill.select_option("search")
+    await page.locator("#field-TASK_GOAL").fill("Search for blue shoes")
+    await page.get_by_role("button", name="Apply", exact=True).click()
+    await expect(page.locator("#settings-msg")).to_have_text("Applied")
+    await expect(skill).to_have_value("search")
+
+    await page.get_by_role("button", name="Run", exact=True).click()
+    status = page.locator("#status-pill")
+    await expect(status).to_have_text("Running")
+    await expect(page.get_by_text("Tapped (120, 195)", exact=True)).to_be_visible()
+    screen = page.get_by_role("region", name="Device screen")
+    await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
+        "naturalWidth", 320
+    )
+    await expect(screen.locator(".marker")).to_be_visible()
+
+    if stop:
+        await page.get_by_role("button", name="Stop", exact=True).click()
+    else:
+        finish.set()
+    await expect(status).to_have_text("Stopped" if stop else "Success")
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+        "The panel overflows the viewport horizontally"
+    )
+    assert not page_errors, f"Uncaught browser errors: {page_errors}"
+
+
+async def smoke(
+    listener: socket.socket, env_file: Path, channel: str | None, screenshots: Path | None
+) -> None:
+    finish = asyncio.Event()
+    state = make_state(env_file, finish)
+    port = listener.getsockname()[1]
+    origin = f"http://{HOST}:{port}"
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(state, port),
+            access_log=False,
+            log_level="warning",
+            timeout_graceful_shutdown=2,
+        )
+    )
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(channel=channel)
+        server_task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            for width, height, scheme in ((1440, 900, "dark"), (390, 844, "light")):
+                finish.clear()
+                context = await browser.new_context(
+                    viewport={"width": width, "height": height}, color_scheme=scheme
+                )
+                try:
+                    page = await context.new_page()
+                    page.set_default_timeout(8_000)
+                    await check_panel(page, origin, state.token, finish, stop=width == 390)
+                    if screenshots is not None:
+                        await page.screenshot(path=screenshots / f"panel-{width}-{scheme}.png")
+                    print(f"PASS {width}x{height} {scheme}", flush=True)
+                finally:
+                    await context.close()
+        finally:
+            server.should_exit = True
+            await browser.close()
+            await server_task
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--channel", choices=("chrome", "msedge"), help="Use an installed browser.")
+    parser.add_argument("--screenshots", type=Path, help="Save desktop and narrow viewport PNGs.")
+    args = parser.parse_args()
+    if args.screenshots is not None:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+
+    for name in (*FIELD_BY_NAME, *PANEL_SECRETS):
+        os.environ.pop(name, None)
+    with (
+        TemporaryDirectory(prefix="appiumbot-panel-") as directory,
+        socket.create_server((HOST, 0)) as listener,
+    ):
+        asyncio.run(smoke(listener, Path(directory) / ".env", args.channel, args.screenshots))
+
+
+if __name__ == "__main__":
+    main()

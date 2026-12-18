@@ -152,6 +152,9 @@ ruff check . && mypy             # lint and strict type checking
 - The **control panel** runs under Starlette's test client with an in-memory keyring: access
   control, write-only secrets, `.env` writing, start and stop, the live event stream.
 
+Run the [Playwright browser check](docs/architecture.md#101-control-panel-browser-checks) to
+exercise the control panel with a simulated Android run in desktop and narrow viewports.
+
 ## Status
 
 Implemented and covered by offline tests. Not yet validated on a real device; next on the list
@@ -172,7 +175,9 @@ src/vision_android_agent/
   adb.py           ADB commands
   screen.py        screenshot scaling and coordinate mapping
   config.py        settings from the environment
+  skills/          bundled Android task instructions
 tests/             pytest suite with fakes, no device needed
 docs/              architecture, threat model, decision log
 CLAUDE.md          rules for AI coding agents working on this repository
+AGENTS.md          entry point to the repository instructions
 ```

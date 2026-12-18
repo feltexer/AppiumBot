@@ -5,6 +5,12 @@
 
 const $ = (id) => document.getElementById(id);
 const TRUE_WORDS = ["1", "true", "yes", "on"];
+const SKILL_LABELS = {
+  custom: "Custom task",
+  login: "Sign in",
+  "open-screen": "Open a screen",
+  search: "Search in app",
+};
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -64,9 +70,9 @@ function say(id, text, kind = "") {
 function secretBadge(secret) {
   if (!secret.set) return secret.remembered ? "saved, not loaded" : "not set";
   switch (secret.source) {
-    case "environment": return "set · environment / .env";
-    case "keyring": return "set · keyring";
-    default: return secret.remembered ? "set · saved in keyring" : "set · this session";
+    case "environment": return "Environment / .env";
+    case "keyring": return "Keyring";
+    default: return secret.remembered ? "Saved in keyring" : "This session";
   }
 }
 
@@ -98,7 +104,7 @@ function renderSecrets(state) {
 
     box.append(el("div", { class: "secret" },
       el("div", { class: "secret-head" },
-        el("label", { htmlFor: input.id }, secret.label, el("span", { class: "secret-name", textContent: secret.name })),
+        el("label", { htmlFor: input.id, title: secret.name, textContent: secret.label }),
         el("span", { class: `badge ${secret.set ? "set" : "unset"}`, textContent: secretBadge(secret) })),
       el("div", { class: "secret-row" }, input, show, forget),
       el("div", { class: "field-help", textContent: secret.help })));
@@ -152,6 +158,9 @@ function isTrue(text) {
 
 function renderSettings(state) {
   const box = $("settings");
+  const expandedGroups = new Set(
+    Array.from(box.querySelectorAll("details[open]"), (group) => group.dataset.group),
+  );
   box.replaceChildren();
   const groups = new Map();
   for (const field of state.fields) {
@@ -159,9 +168,11 @@ function renderSettings(state) {
     groups.get(field.group).push(field);
   }
   for (const [group, fields] of groups) {
-    const container = group === "Advanced"
-      ? el("details", { class: "group" }, el("summary", { textContent: group }))
-      : el("div", { class: "group" }, el("div", { class: "group-title", textContent: group }));
+    const collapsible = group === "Advanced" || group === "Model";
+    const container = collapsible
+      ? el("details", { class: "group", dataset: { group }, open: expandedGroups.has(group) },
+        el("summary", { textContent: group }))
+      : el("div", { class: "group" });
     for (const field of fields) container.append(renderField(field));
     box.append(container);
   }
@@ -184,7 +195,6 @@ function renderSettings(state) {
 
 function renderField(field) {
   const id = `field-${field.name}`;
-  const envName = el("span", { class: "env-name", textContent: field.name });
   const help = field.help ? el("div", { class: "field-help", textContent: field.help }) : null;
   const data = { name: field.name, kind: field.kind, original: field.value, default: field.default };
   let control;
@@ -194,7 +204,7 @@ function renderField(field) {
     case "bool": {
       control = el("input", { id, type: "checkbox", checked: isTrue(field.value || field.default), dataset: data });
       return el("div", { class: "field bool" },
-        el("label", { htmlFor: id }, control, el("span", { textContent: field.label }), envName), help);
+        el("label", { htmlFor: id, title: field.name }, control, el("span", { textContent: field.label })), help);
     }
     case "textarea":
       control = el("textarea", { id, rows: 3, value: field.value, placeholder: field.default, dataset: data });
@@ -207,7 +217,10 @@ function renderField(field) {
       const wanted = (field.value || field.default).toLowerCase();
       for (const option of field.options) {
         const isDefault = option.toLowerCase() === field.default.toLowerCase();
-        control.append(el("option", { value: option, textContent: isDefault ? `${option} (default)` : option }));
+        const label = field.name === "TASK_SKILL"
+          ? SKILL_LABELS[option] || option
+          : isDefault ? `${option} (default)` : option;
+        control.append(el("option", { value: option, textContent: label }));
         if (option.toLowerCase() === wanted) control.value = option;
       }
       break;
@@ -224,7 +237,7 @@ function renderField(field) {
       control = el("input", { id, type: "text", value: field.value, placeholder: field.default, spellcheck: false, dataset: data });
   }
   return el("div", { class: "field" },
-    el("label", { htmlFor: id }, el("span", { textContent: field.label }), envName), wrapper || control, help);
+    el("label", { htmlFor: id, title: field.name, textContent: field.label }), wrapper || control, help);
 }
 
 function collectSettings() {
@@ -286,7 +299,10 @@ async function loadDevices() {
 
 async function startRun() {
   $("run-button").disabled = true;
-  if (!(await applySettings(false))) return updateButtons();
+  if (!(await applySettings(false))) {
+    $("settings-tab").click();
+    return updateButtons();
+  }
   try {
     await api("/api/run", {});
   } catch (error) {
@@ -368,7 +384,7 @@ function renderShot(screen, points) {
 function showMainScreen(points) {
   const box = $("screen");
   if (!run.screen) {
-    box.replaceChildren(el("div", { class: "screen-empty", textContent: "No screenshot yet. Press Run." }));
+    box.replaceChildren(el("div", { class: "screen-empty", textContent: "Run a task to see the device screen." }));
     return;
   }
   box.replaceChildren(renderShot(run.screen, points));
@@ -379,7 +395,7 @@ function fitMainScreen() {
   const shot = $("screen").querySelector(".shot");
   if (!shot || !run.screen) return;
   const box = $("screen").getBoundingClientRect();
-  const scale = Math.min((box.width - 16) / run.screen.width, (box.height - 16) / run.screen.height);
+  const scale = Math.min((box.width - 32) / run.screen.width, (box.height - 32) / run.screen.height);
   if (scale <= 0) return;
   shot.style.width = `${Math.floor(run.screen.width * scale)}px`;
   shot.style.height = `${Math.floor(run.screen.height * scale)}px`;
@@ -494,19 +510,40 @@ async function refreshState() {
 
 // --- Start ----------------------------------------------------------------------------------
 
+function bindTabs(group) {
+  const tabs = [...group.querySelectorAll('[role="tab"]')];
+  function select(index) {
+    tabs.forEach((tab, position) => {
+      const active = position === index;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).classList.toggle("hidden", !active);
+    });
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => select(index));
+    tab.addEventListener("keydown", (event) => {
+      const target = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      select(target);
+      tabs[target].focus();
+    });
+  });
+}
+
 function init() {
   $("save-secrets").addEventListener("click", saveSecrets);
   $("apply-settings").addEventListener("click", () => applySettings(false));
   $("save-settings").addEventListener("click", () => applySettings(true));
   $("run-button").addEventListener("click", startRun);
   $("stop-button").addEventListener("click", stopRun);
-  for (const tab of document.querySelectorAll(".tab")) {
-    tab.addEventListener("click", () => {
-      for (const other of document.querySelectorAll(".tab")) other.classList.toggle("active", other === tab);
-      $("tab-steps").classList.toggle("hidden", tab.dataset.tab !== "steps");
-      $("tab-log").classList.toggle("hidden", tab.dataset.tab !== "log");
-    });
-  }
+  document.querySelectorAll("[data-tabs]").forEach(bindTabs);
   new ResizeObserver(fitMainScreen).observe($("screen"));
 
   refreshState()
