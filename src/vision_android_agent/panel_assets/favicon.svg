@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30">
+  <!-- The light colours are attributes, so the icon still draws where a CSP blocks the style. -->
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #321e27; }
+      .mark { fill: #db8ea5; }
+    }
+  </style>
+  <rect class="tile" fill="#f6e8ed" width="30" height="30" rx="7"/>
+  <g class="mark" fill="#972847" transform="matrix(1.25 0 0 1.25 -3.75 -3.75)">
+    <polygon points="7,9 10.68,9 15,18.38 18.52,10.96 22.36,10.96 16.44,23 13.56,23"/>
+    <circle cx="22.5" cy="7.5" r="1.5"/>
+  </g>
+</svg>

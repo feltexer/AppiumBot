@@ -124,6 +124,9 @@ def test_the_api_is_locked_until_the_link_is_opened(make_state: Callable[..., Pa
         assert client.get("/api/state").status_code == 401
         assert client.get("/api/packages?serial=emulator-5554").status_code == 401
         assert client.get("/").status_code == 200  # the page itself holds nothing
+        icon = client.get("/favicon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")
 
         wrong = client.get("/?token=guess", follow_redirects=False)
         assert wrong.status_code == 303 and "set-cookie" not in wrong.headers
@@ -161,7 +164,7 @@ def test_every_response_carries_the_security_headers(
     make_state: Callable[..., PanelState],
 ) -> None:
     with open_panel(make_state()) as client:
-        for path in ("/", "/panel.js", "/api/state"):
+        for path in ("/", "/panel.js", "/favicon.svg", "/api/state"):
             headers = client.get(path).headers
             assert "frame-ancestors 'none'" in headers["content-security-policy"]
             assert "script-src 'self'" in headers["content-security-policy"]

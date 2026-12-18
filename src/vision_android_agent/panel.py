@@ -843,6 +843,7 @@ def create_app(state: PanelState, port: int) -> Starlette:
         return endpoint
 
     html, css, js = _asset("panel.html"), _asset("panel.css"), _asset("panel.js")
+    icon = _asset("favicon.svg")
 
     async def page(request: Request) -> Response:
         token = request.query_params.get("token")
@@ -861,6 +862,9 @@ def create_app(state: PanelState, port: int) -> Starlette:
 
     async def script(request: Request) -> Response:
         return Response(js, media_type="text/javascript")
+
+    async def favicon(request: Request) -> Response:
+        return Response(icon, media_type="image/svg+xml")
 
     async def get_state(request: Request) -> Response:
         return JSONResponse(state.snapshot())
@@ -928,6 +932,7 @@ def create_app(state: PanelState, port: int) -> Starlette:
             Route("/", page),
             Route("/panel.css", stylesheet),
             Route("/panel.js", script),
+            Route("/favicon.svg", favicon),
             Route("/api/state", api(get_state)),
             Route("/api/secrets", api(post_secrets, mutate=True), methods=["POST"]),
             Route("/api/secrets/forget", api(post_forget, mutate=True), methods=["POST"]),
