@@ -185,6 +185,7 @@ function renderSettings(state) {
   };
   const updateTaskPlaceholder = () => {
     task.placeholder = taskPlaceholders[skill.value] || task.dataset.default;
+    task.setAttribute("aria-required", String(skill.value === "open-screen" || skill.value === "search"));
   };
   skill.addEventListener("change", updateTaskPlaceholder);
   updateTaskPlaceholder();
@@ -195,7 +196,7 @@ function renderSettings(state) {
 
 function renderField(field) {
   const id = `field-${field.name}`;
-  const help = field.help ? el("div", { class: "field-help", textContent: field.help }) : null;
+  const help = field.help ? el("div", { id: `${id}-help`, class: "field-help", textContent: field.help }) : null;
   const data = { name: field.name, kind: field.kind, original: field.value, default: field.default };
   let control;
   let wrapper = null;
@@ -203,8 +204,8 @@ function renderField(field) {
   switch (field.kind) {
     case "bool": {
       control = el("input", { id, type: "checkbox", checked: isTrue(field.value || field.default), dataset: data });
-      return el("div", { class: "field bool" },
-        el("label", { htmlFor: id, title: field.name }, control, el("span", { textContent: field.label })), help);
+      wrapper = el("label", { htmlFor: id, title: field.name }, control, el("span", { textContent: field.label }));
+      break;
     }
     case "textarea":
       control = el("textarea", { id, rows: 3, value: field.value, placeholder: field.default, dataset: data });
@@ -236,6 +237,8 @@ function renderField(field) {
     default:
       control = el("input", { id, type: "text", value: field.value, placeholder: field.default, spellcheck: false, dataset: data });
   }
+  if (help) control.setAttribute("aria-describedby", help.id);
+  if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
   return el("div", { class: "field" },
     el("label", { htmlFor: id, title: field.name, textContent: field.label }), wrapper || control, help);
 }
@@ -268,7 +271,7 @@ async function applySettings(save) {
 }
 
 function fillDevices(select, devices, current) {
-  select.replaceChildren(el("option", { value: "", textContent: "Any (the only connected device)" }));
+  select.replaceChildren(el("option", { value: "", textContent: "Auto (one device)" }));
   for (const device of devices) {
     const label = device.state === "device" ? device.serial : `${device.serial} (${device.state})`;
     select.append(el("option", { value: device.serial, textContent: label }));
@@ -301,6 +304,7 @@ async function startRun() {
   $("run-button").disabled = true;
   if (!(await applySettings(false))) {
     $("settings-tab").click();
+    $("settings-tab").focus();
     return updateButtons();
   }
   try {
@@ -344,7 +348,7 @@ function applyStatus(status, report) {
     else if (report.success) [label, look] = ["Success", "success"];
     else [label, look] = ["Failed", "failed"];
     showBanner(report.message, report.stopped ? "neutral" : report.success ? "ok" : "bad");
-    $("now-step").textContent = label;
+    if (!run.lastStepNumber) $("now-step").textContent = label;
   } else if (status === "running") {
     hideBanner();
   }
@@ -370,8 +374,9 @@ function updateButtons() {
 
 // --- Live view ------------------------------------------------------------------------------
 
-function renderShot(screen, points) {
-  const shot = el("div", { class: "shot" }, el("img", { src: screen.image, alt: "Device screenshot" }));
+function renderShot(screen, points, alt = "Device screenshot") {
+  const shot = el("div", { class: "shot" },
+    el("img", { src: screen.image, width: screen.width, height: screen.height, alt }));
   points.forEach(([x, y], index) => {
     const marker = el("div", { class: index === 0 ? "marker" : "marker end" });
     marker.style.left = `${((x + 0.5) / screen.width) * 100}%`;
@@ -381,6 +386,20 @@ function renderShot(screen, points) {
   return shot;
 }
 
+function stepThumbnail(screen, points, step) {
+  const button = el("button", {
+    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${step}`,
+  }, renderShot(screen, points, ""));
+  button.addEventListener("click", () => {
+    $("preview-heading").textContent = `Step ${step} screenshot`;
+    const box = $("preview-screen");
+    box.replaceChildren(renderShot(screen, points));
+    $("preview").showModal();
+    fitScreen(box);
+  });
+  return button;
+}
+
 function showMainScreen(points) {
   const box = $("screen");
   if (!run.screen) {
@@ -388,17 +407,19 @@ function showMainScreen(points) {
     return;
   }
   box.replaceChildren(renderShot(run.screen, points));
-  fitMainScreen();
+  fitScreen(box);
 }
 
-function fitMainScreen() {
-  const shot = $("screen").querySelector(".shot");
-  if (!shot || !run.screen) return;
-  const box = $("screen").getBoundingClientRect();
-  const scale = Math.min((box.width - 32) / run.screen.width, (box.height - 32) / run.screen.height);
+function fitScreen(box) {
+  const shot = box.querySelector(".shot");
+  if (!shot) return;
+  const image = shot.querySelector("img");
+  const width = Number(image.getAttribute("width"));
+  const height = Number(image.getAttribute("height"));
+  const scale = Math.min((box.clientWidth - 32) / width, (box.clientHeight - 32) / height);
   if (scale <= 0) return;
-  shot.style.width = `${Math.floor(run.screen.width * scale)}px`;
-  shot.style.height = `${Math.floor(run.screen.height * scale)}px`;
+  shot.style.width = `${Math.floor(width * scale)}px`;
+  shot.style.height = `${Math.floor(height * scale)}px`;
 }
 
 function keepScrolledDown(container, append) {
@@ -431,7 +452,7 @@ const handlers = {
   screen(message) {
     run.screen = message;
     $("screen-size").textContent =
-      `${message.width}×${message.height} to the model · device ${message.device[0]}×${message.device[1]}`;
+      `${message.width}×${message.height} model · ${message.device[0]}×${message.device[1]} device`;
     showMainScreen([]);
   },
   action(message) {
@@ -445,7 +466,8 @@ const handlers = {
       el("div", { class: "step-title", textContent: `Step ${message.step}` }),
       el("div", { class: "step-action mono", textContent: message.action }),
       message.note ? el("div", { class: "step-note", textContent: message.note }) : null);
-    const item = el("li", { class: "step" }, run.screen ? renderShot(run.screen, message.points) : el("div"), details);
+    const thumbnail = run.screen ? stepThumbnail(run.screen, message.points, message.step) : null;
+    const item = el("li", { class: "step" }, details, thumbnail);
     keepScrolledDown($("tab-steps"), () => $("steps").append(item));
     run.lastStep = details;
     run.lastStepNumber = message.step;
@@ -543,8 +565,21 @@ function init() {
   $("save-settings").addEventListener("click", () => applySettings(true));
   $("run-button").addEventListener("click", startRun);
   $("stop-button").addEventListener("click", stopRun);
+  $("preview").addEventListener("close", () => $("preview-screen").replaceChildren());
   document.querySelectorAll("[data-tabs]").forEach(bindTabs);
-  new ResizeObserver(fitMainScreen).observe($("screen"));
+  const topbar = document.querySelector(".topbar");
+  const resize = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target === topbar) {
+        document.documentElement.style.setProperty("--header-offset", `${topbar.offsetHeight + 12}px`);
+      } else {
+        fitScreen(target);
+      }
+    }
+  });
+  resize.observe(topbar);
+  resize.observe($("screen"));
+  resize.observe($("preview-screen"));
 
   refreshState()
     .then((state) => {

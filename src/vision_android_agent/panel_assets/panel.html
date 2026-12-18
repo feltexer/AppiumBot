@@ -16,8 +16,13 @@
         <div class="brand-meta"><span>vision-android-agent</span><span id="version"></span></div>
       </div>
     </div>
+    <nav class="workspace-nav" aria-label="Jump to panel section">
+      <a href="#setup">Setup</a>
+      <a href="#monitor">Screen</a>
+      <a href="#activity">Activity</a>
+    </nav>
+    <span class="pill" id="status-pill" data-status="idle" role="status">Idle</span>
     <div class="run-controls">
-      <span class="pill" id="status-pill" data-status="idle" role="status">Idle</span>
       <button class="primary run-button" id="run-button" type="button" disabled>Run</button>
       <button class="stop-button" id="stop-button" type="button" disabled>Stop</button>
     </div>
@@ -26,7 +31,7 @@
   <div class="banner hidden" id="banner" role="status"></div>
 
   <main class="layout">
-    <section class="pane setup-pane" aria-label="Run setup">
+    <section class="pane setup-pane" id="setup" aria-label="Run setup" tabindex="-1">
       <div class="pane-head">
         <div class="tabs" role="tablist" aria-label="Run setup" data-tabs>
           <button class="tab" type="button" role="tab" id="settings-tab" aria-selected="true" aria-controls="tab-settings">Settings</button>
@@ -64,7 +69,7 @@
       </div>
     </section>
 
-    <section class="pane monitor-pane" aria-labelledby="screen-heading">
+    <section class="pane monitor-pane" id="monitor" aria-labelledby="screen-heading" tabindex="-1">
       <div class="pane-head monitor-head">
         <h2 id="screen-heading">Device screen</h2>
         <span class="screen-size mono" id="screen-size"></span>
@@ -72,14 +77,14 @@
       <div class="screen" id="screen">
         <div class="screen-empty">Run a task to see the device screen.</div>
       </div>
-      <div class="now" id="now">
+      <div class="now">
         <div class="now-step" id="now-step">No actions yet</div>
         <div class="now-action mono" id="now-action"></div>
         <div class="now-note" id="now-note"></div>
       </div>
     </section>
 
-    <section class="pane activity-pane" aria-label="Run activity">
+    <section class="pane activity-pane" id="activity" aria-label="Run activity" tabindex="-1">
       <div class="pane-head">
         <div class="tabs" role="tablist" aria-label="Run activity" data-tabs>
           <button class="tab" type="button" role="tab" id="steps-tab" aria-selected="true" aria-controls="tab-steps">Steps <span class="count mono" id="steps-count">0</span></button>
@@ -92,9 +97,18 @@
       </div>
       <div class="activity-content hidden" id="tab-log" role="tabpanel" aria-labelledby="log-tab" tabindex="0">
         <div class="log mono" id="log"></div>
+        <p class="empty-note">Log messages appear here during a run.</p>
       </div>
     </section>
   </main>
+
+  <dialog class="preview" id="preview" aria-labelledby="preview-heading">
+    <div class="pane-head preview-head">
+      <h2 id="preview-heading"></h2>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </div>
+    <div class="screen preview-screen" id="preview-screen"></div>
+  </dialog>
 
   <div class="overlay hidden" id="locked">
     <div class="overlay-box">
