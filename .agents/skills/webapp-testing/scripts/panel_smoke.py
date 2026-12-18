@@ -75,7 +75,9 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
     await expect(status).to_have_text("Playing demo")
     await expect(run).to_be_hidden()
     await expect(stop_button).to_be_enabled()
-    await expect(screen.get_by_text("Scripted replay", exact=False)).to_be_visible()
+    await expect(
+        screen.get_by_text("Scripted replay · Sign in and add a red backpack to the cart")
+    ).to_be_visible()
     await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
         "naturalWidth", 432
     )
@@ -83,7 +85,7 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
     if screenshots is not None and not stop:
         await page.screenshot(path=screenshots / "demo-1-tap.png", animations="disabled")
 
-    first_step = activity.get_by_role("button", name="Step 1 tap_coordinates(x=145, y=99)")
+    first_step = activity.get_by_role("button", name="Step 1 tap_coordinates(x=145, y=329)")
     thumbnail = activity.get_by_role("button", name="View screenshot for step 1")
     first_src = await thumbnail.locator("img").get_attribute("src")
     assert first_src is not None
@@ -96,7 +98,7 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
     await expect(first_shot).to_have_attribute("src", first_src)
     await expect(first_shot).to_be_in_viewport(ratio=1)
     await expect(screen.get_by_text("Selected step", exact=True)).to_be_visible()
-    await expect(screen.locator("#now-action")).to_have_text("tap_coordinates(x=145, y=99)")
+    await expect(screen.locator("#now-action")).to_have_text("tap_coordinates(x=145, y=329)")
 
     if stop:
         if screenshots is not None:
@@ -106,10 +108,12 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
         await stop_button.click()
         await expect(status).to_have_text("Stopped")
     else:
-        await expect(page.get_by_text("Typed 9 characters.", exact=True)).to_be_visible()
-        await expect(status).to_have_text("Demo complete")
-        await expect(page.locator("#steps-count")).to_have_text("3")
-        await expect(page.locator("#run-report")).to_contain_text("3 steps (8.3 s on Android 16)")
+        await expect(
+            page.get_by_text("Typed $SECRET_LOGIN (the real value was injected).", exact=True)
+        ).to_be_visible()
+        await expect(status).to_have_text("Demo complete", timeout=35_000)
+        await expect(page.locator("#steps-count")).to_have_text("11")
+        await expect(page.locator("#run-report")).to_contain_text("11 steps")
         await expect(first_shot).to_have_attribute("src", first_src)
         await expect(screen.locator(".marker")).to_be_visible()
         if screenshots is not None:
@@ -148,7 +152,7 @@ async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> Non
             "The desktop panels should scroll internally"
         )
         if screenshots is not None:
-            await page.screenshot(path=screenshots / "demo-3-result.png", animations="disabled")
+            await page.screenshot(path=screenshots / "demo-cart-result.png", animations="disabled")
         await first_step.click()
         await demo.click()
         await expect(back).to_be_hidden()

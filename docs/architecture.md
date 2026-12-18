@@ -357,10 +357,10 @@ connects or reconnects first gets the current status, the last 500 log lines and
 ### 9.4 Demo replay
 
 **Try demo** plays the bundled Android 16 capture. An ordered script drove the regular
-orchestrator and ADB engine through Android Settings search. The recording contains three
-steps and the screenshot for each step, ending on the **Font size** search result after 8.3
-seconds on the emulator. The panel replays the screenshots, actions and results through the live
-event stream. The playback task uses the packaged files and can be stopped through the panel.
+orchestrator and ADB engine through sign-in, catalog browsing and adding a red backpack to the
+cart in Sauce Labs My Demo App. The final screenshot shows the product and quantity in **My Cart**.
+The panel replays the screenshots, actions and results through the live event stream. The playback
+task uses the packaged files and can be stopped through the panel.
 
 ## 10. Verification
 
