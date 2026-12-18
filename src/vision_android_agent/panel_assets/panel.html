@@ -39,7 +39,10 @@
 
     <section class="pane setup-pane" id="setup" aria-labelledby="setup-heading" tabindex="-1">
       <div class="pane-head">
-        <h2 id="setup-heading">Run setup</h2>
+        <div class="setup-title">
+          <span class="setup-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+          <h2 id="setup-heading">Run setup</h2>
+        </div>
         <div class="tabs" role="tablist" aria-label="Run setup" data-tabs>
           <button class="tab" type="button" role="tab" id="settings-tab" aria-selected="true" aria-controls="tab-settings">Settings</button>
           <button class="tab" type="button" role="tab" id="credentials-tab" aria-selected="false" aria-controls="tab-credentials" tabindex="-1">Credentials</button>
@@ -50,13 +53,13 @@
         <form class="setup-form" id="settings-form" autocomplete="off">
           <div class="setup-fields" id="settings"></div>
           <div class="setup-footer">
-            <div class="actions">
+            <div class="actions settings-actions">
               <button id="apply-settings" type="button" class="primary">Apply</button>
               <button id="save-settings" type="button">Save to .env</button>
             </div>
             <span class="msg" id="settings-msg" role="status"></span>
             <details class="env-location">
-              <summary>Settings file</summary>
+              <summary>Settings file <span class="disclosure-icon" aria-hidden="true"></span></summary>
               <code class="env-file mono" id="env-file"></code>
             </details>
           </div>
@@ -92,7 +95,7 @@
         <p class="demo-context hidden" id="demo-context">Scripted replay · Search Android Settings for “font size”</p>
         <div class="screen" id="screen">
           <div class="screen-empty" id="screen-empty">
-            <span class="screen-icon" aria-hidden="true"></span>
+            <span class="screen-placeholder" aria-hidden="true"></span>
             <p class="screen-empty-title" id="screen-empty-title">No screenshot yet</p>
             <p class="screen-empty-note" id="screen-empty-note">Run a task or try the demo.</p>
           </div>

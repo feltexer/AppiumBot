@@ -226,7 +226,8 @@ function renderSettings(state) {
     const collapsible = group === "Advanced" || group === "Model options";
     const container = collapsible
       ? el("details", { class: "group", dataset: { group }, open: expandedGroups.has(group) },
-        el("summary", { textContent: group === "Advanced" ? "Advanced settings" : group }))
+        el("summary", {}, group === "Advanced" ? "Advanced settings" : group,
+          el("span", { class: "disclosure-icon", "aria-hidden": "true" })))
       : el("div", { class: "group" });
     for (const field of fields) container.append(renderField(field));
     box.append(container);
