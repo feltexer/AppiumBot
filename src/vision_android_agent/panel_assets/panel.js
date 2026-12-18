@@ -1,0 +1,833 @@
+"use strict";
+
+// Every string from the server goes in as text (textContent), never as HTML: log lines and the
+// model's notes can carry whatever was on the device screen.
+
+const $ = (id) => document.getElementById(id);
+const TRUE_WORDS = ["1", "true", "yes", "on"];
+const SKILL_LABELS = {
+  custom: "Custom task",
+  login: "Sign in",
+  "open-screen": "Open a screen",
+  search: "Search in app",
+};
+const MODEL_LABELS = {
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-fable-5-2": "Claude Fable 5.2",
+};
+const CUSTOM_CHOICE = "__custom__";
+const CUSTOM_LABELS = {
+  BOT_MODEL: ["Enter a model ID…", "Claude model ID"],
+  APP_PACKAGE: ["Enter a package ID…", "Android package ID"],
+  ADB_PATH: ["Use a custom path…", "ADB executable path"],
+};
+
+const themeRoot = document.documentElement;
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+const themeKey = "vizz-theme";
+
+// Read the saved choice before the stylesheet and first paint.
+try {
+  const savedTheme = localStorage.getItem(themeKey);
+  if (savedTheme === "light" || savedTheme === "dark") themeRoot.dataset.theme = savedTheme;
+} catch {
+  // The system theme still works when browser storage is unavailable.
+}
+
+function bindThemeToggle() {
+  const button = $("theme-toggle");
+  function updateButton() {
+    const active = themeRoot.dataset.theme ?? (systemTheme.matches ? "dark" : "light");
+    const next = active === "dark" ? "light" : "dark";
+    const label = `Switch to ${next} theme`;
+    button.dataset.nextTheme = next;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  button.addEventListener("click", () => {
+    const theme = button.dataset.nextTheme;
+    themeRoot.dataset.theme = theme;
+    try {
+      localStorage.setItem(themeKey, theme);
+    } catch {
+      // The choice still applies on this page.
+    }
+    updateButton();
+  });
+  systemTheme.addEventListener("change", updateButton);
+  updateButton();
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null) continue;
+    if (key === "class") node.className = value;
+    else if (key === "dataset") Object.assign(node.dataset, value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) if (child !== null && child !== undefined) node.append(child);
+  return node;
+}
+
+let locked = false;
+let offline = false;
+let lastStatus = null; // the last status the server reported
+let stepsShown = 0;
+const run = { screen: null, points: [], lastStep: null, lastStepNumber: 0, hasResult: false };
+
+// --- Server calls ---------------------------------------------------------------------------
+
+async function api(path, body) {
+  const init = body === undefined
+    ? {}
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    throw new Error("the panel is not reachable: is it still running?");
+  }
+  if (response.status === 401) {
+    lock();
+    throw new Error("locked");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `${response.status} ${response.statusText}`);
+  return data;
+}
+
+function lock() {
+  if (locked) return;
+  locked = true;
+  $("preview").close();
+  $("locked").showModal();
+  updateButtons();
+}
+
+function say(id, text, kind = "") {
+  const node = $(id);
+  node.textContent = text;
+  node.className = `msg ${kind}`;
+  if (kind === "ok") setTimeout(() => { if (node.textContent === text) node.textContent = ""; }, 4000);
+}
+
+// --- Credentials ----------------------------------------------------------------------------
+
+function secretBadge(secret) {
+  if (!secret.set) return secret.remembered ? "saved, not loaded" : "not set";
+  switch (secret.source) {
+    case "environment": return "Environment / .env";
+    case "keyring": return "Keyring";
+    default: return secret.remembered ? "Saved in keyring" : "This session";
+  }
+}
+
+function renderSecrets(state) {
+  const box = $("secrets");
+  box.replaceChildren();
+  for (const secret of state.secrets) {
+    const id = `secret-${secret.name}`;
+    const input = el("input", {
+      type: "password",
+      id,
+      autocomplete: "new-password",
+      spellcheck: false,
+      "aria-describedby": `${id}-status ${id}-help`,
+      dataset: { name: secret.name },
+    });
+    const show = el("button", {
+      type: "button", class: "ghost small", textContent: "Show", "aria-label": `Show ${secret.label}`,
+    });
+    show.addEventListener("click", () => {
+      const hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      show.textContent = hidden ? "Hide" : "Show";
+      show.setAttribute("aria-label", `${show.textContent} ${secret.label}`);
+    });
+    const forget = el("button", {
+      type: "button",
+      class: "ghost small",
+      textContent: "Forget",
+      "aria-label": `Forget ${secret.label}`,
+      disabled: !secret.set && !secret.remembered,
+    });
+    forget.addEventListener("click", () => forgetSecret(secret));
+
+    box.append(el("div", { class: "secret" },
+      el("div", { class: "secret-head" },
+        el("label", { htmlFor: input.id, title: secret.name, textContent: secret.label }),
+        el("span", { id: `${id}-status`, class: secret.set ? "badge set" : "badge", textContent: secretBadge(secret) })),
+      el("div", { class: "secret-row" }, input, show, forget),
+      el("div", { id: `${id}-help`, class: "field-help", textContent: secret.help })));
+  }
+
+  const keyring = state.keyring;
+  $("keyring-name").textContent = keyring.available ? keyring.name : "a keyring (none found)";
+  $("remember").disabled = !keyring.available;
+  $("remember-label").title = keyring.available
+    ? "Stored by the operating system, encrypted for your user account. Never written to a file."
+    : "No system keyring was found: values stay in memory until the panel stops.";
+}
+
+async function saveSecrets() {
+  const values = {};
+  for (const input of document.querySelectorAll("#secrets input")) {
+    if (input.value.trim()) values[input.dataset.name] = input.value;
+  }
+  if (Object.keys(values).length === 0) return say("secrets-msg", "Paste a value first.", "bad");
+  try {
+    const data = await api("/api/secrets", { values, remember: $("remember").checked });
+    renderSecrets(data.state); // fresh, empty inputs: the values leave the page
+    say("secrets-msg", `Saved: ${data.saved.join(", ")}`, "ok");
+  } catch (error) {
+    say("secrets-msg", error.message, "bad");
+  }
+}
+
+async function forgetSecret(secret) {
+  let question = `Forget ${secret.name}?`;
+  if (secret.source === "environment") {
+    question += "\n\nIt comes from .env or the environment, so it returns on the next start. Remove it there to forget it for good.";
+  } else if (secret.remembered) {
+    question += "\n\nIts saved copy is removed from the keyring too.";
+  }
+  if (!confirm(question)) return;
+  try {
+    const data = await api("/api/secrets/forget", { names: [secret.name] });
+    renderSecrets(data.state);
+    say("secrets-msg", `Forgot ${secret.name}`, "ok");
+  } catch (error) {
+    say("secrets-msg", error.message, "bad");
+  }
+}
+
+// --- Settings -------------------------------------------------------------------------------
+
+function isTrue(text) {
+  return TRUE_WORDS.includes(String(text).trim().toLowerCase());
+}
+
+function renderSettings(state) {
+  const box = $("settings");
+  const expandedGroups = new Set(
+    Array.from(box.querySelectorAll("details[open]"), (group) => group.dataset.group),
+  );
+  box.replaceChildren();
+  const groups = new Map();
+  for (const field of state.fields) {
+    if (!groups.has(field.group)) groups.set(field.group, []);
+    groups.get(field.group).push(field);
+  }
+  for (const [group, fields] of groups) {
+    const collapsible = group === "Advanced" || group === "Model options";
+    const container = collapsible
+      ? el("details", { class: "group", dataset: { group }, open: expandedGroups.has(group) },
+        el("summary", { textContent: group === "Advanced" ? "Advanced settings" : group }))
+      : el("div", { class: "group" });
+    for (const field of fields) container.append(renderField(field));
+    box.append(container);
+  }
+  const skill = $("field-TASK_SKILL");
+  const task = $("field-TASK_GOAL");
+  const appPackage = $("field-APP_PACKAGE");
+  const packageId = $("field-APP_PACKAGE-custom");
+  const hints = {
+    custom: "Leave blank to sign in with the supplied credentials.",
+    login: "Optionally describe the screen that confirms sign-in.",
+    "open-screen": "Name the screen to open, for example Notifications.",
+    search: "Enter the search query and any result you expect.",
+  };
+  const updateTaskHint = () => {
+    const required = skill.value === "open-screen" || skill.value === "search";
+    $("field-TASK_GOAL-help").textContent = hints[skill.value] || hints.custom;
+    task.setAttribute("aria-required", String(required));
+    $("goal-required").classList.toggle("hidden", !required);
+    appPackage.required = skill.value === "custom" || skill.value === "login";
+    packageId.required = appPackage.required;
+    $("app-package-required").classList.toggle("hidden", !appPackage.required);
+  };
+  skill.addEventListener("change", updateTaskHint);
+  updateTaskHint();
+  $("env-file").textContent = state.env_file;
+  bindDeviceDiscovery();
+}
+
+function renderField(field) {
+  const id = `field-${field.name}`;
+  const showDefault = ["number", "text"].includes(field.kind) && !field.value && field.default;
+  const hint = field.help || (showDefault ? `Default is ${field.default}.` : "");
+  const help = hint || field.name === "TASK_GOAL"
+    ? el("div", { id: `${id}-help`, class: "field-help", textContent: hint })
+    : null;
+  const data = { name: field.name, kind: field.kind, original: field.value, default: field.default };
+  let control;
+  let wrapper = null;
+
+  switch (field.kind) {
+    case "bool": {
+      control = el("input", { id, type: "checkbox", checked: isTrue(field.value || field.default), dataset: data });
+      wrapper = el("label", { htmlFor: id, title: field.name }, control, el("span", { textContent: field.label }));
+      break;
+    }
+    case "textarea":
+      control = el("textarea", { id, rows: 2, value: field.value, dataset: data });
+      break;
+    case "number":
+      control = el("input", { id, type: "text", inputMode: "decimal", value: field.value, dataset: data });
+      break;
+    case "select": {
+      control = el("select", { id, dataset: data });
+      const wanted = (field.value || field.default).toLowerCase();
+      for (const option of field.options) {
+        const isDefault = option.toLowerCase() === field.default.toLowerCase();
+        const label = field.name === "TASK_SKILL"
+          ? SKILL_LABELS[option] || option
+          : isDefault ? `${option} (default)` : option;
+        control.append(el("option", { value: option, textContent: label }));
+        if (option.toLowerCase() === wanted) control.value = option;
+      }
+      wrapper = el("div", { class: "select-control" }, control);
+      break;
+    }
+    case "choice": {
+      control = el("select", { id, dataset: data });
+      wrapper = renderChoice(control, field);
+      break;
+    }
+    case "device": {
+      control = el("select", { id, dataset: data });
+      fillDevices(control, [], field.value);
+      const refresh = el("button", {
+        id: "refresh-devices", type: "button", class: "ghost small", textContent: "Refresh",
+        "aria-label": "Refresh devices",
+      });
+      const status = el("p", { id: "device-status", class: "field-help device-status", role: "status" });
+      control.setAttribute("aria-describedby", status.id);
+      wrapper = el("div", {},
+        el("div", { class: "device-row" }, el("div", { class: "select-control" }, control), refresh),
+        status);
+      break;
+    }
+    default:
+      control = el("input", { id, type: "text", value: field.value, spellcheck: false, dataset: data });
+  }
+  if (help) control.setAttribute("aria-describedby", field.name === "APP_PACKAGE"
+    ? `${help.id} package-status` : help.id);
+  if (field.kind === "bool") return el("div", { class: "field bool" }, wrapper, help);
+  const requiredId = { TASK_GOAL: "goal-required", APP_PACKAGE: "app-package-required" }[field.name];
+  const required = requiredId
+    ? el("span", { id: requiredId, class: "field-required hidden", "aria-hidden": "true", textContent: "Required" })
+    : null;
+  return el("div", { class: "field" },
+    el("label", { htmlFor: id, title: field.name }, field.label, required), wrapper || control, help);
+}
+
+function renderChoice(select, field) {
+  const [customLabel, inputLabel] = CUSTOM_LABELS[field.name];
+  const value = field.value.trim() || field.default;
+  const isPackage = field.name === "APP_PACKAGE";
+  if (isPackage) {
+    select.append(el("option", { value: "", textContent: "Choose an installed app" }));
+    if (value) select.append(el("option", { value, textContent: value }));
+  } else {
+    for (const option of new Set([field.default, ...field.options])) {
+      const label = field.name === "ADB_PATH" ? "Find adb on PATH" : MODEL_LABELS[option] || option;
+      select.append(el("option", {
+        value: option, textContent: option === field.default ? `${label} (default)` : label,
+      }));
+    }
+  }
+  select.value = value;
+  const useCustom = select.selectedIndex < 0;
+  select.append(el("option", { value: CUSTOM_CHOICE, textContent: customLabel }));
+  if (useCustom) select.value = CUSTOM_CHOICE;
+
+  const input = el("input", {
+    id: `${select.id}-custom`, type: "text", spellcheck: false,
+    value: useCustom ? field.value : "", disabled: !useCustom,
+  });
+  const custom = el("div", { class: "custom-setting", hidden: !useCustom },
+    el("label", { htmlFor: input.id, textContent: inputLabel }), input);
+  select.addEventListener("change", () => {
+    custom.hidden = select.value !== CUSTOM_CHOICE;
+    input.disabled = custom.hidden;
+    if (!custom.hidden) input.focus();
+  });
+  return el("div", {}, el("div", { class: "select-control" }, select), custom,
+    isPackage ? el("p", { id: "package-status", class: "field-help", role: "status" }) : null);
+}
+
+function settingInput(control) {
+  return control.dataset.kind === "choice" && control.value === CUSTOM_CHOICE
+    ? $(`${control.id}-custom`) : control;
+}
+
+function collectSettings() {
+  const values = {};
+  for (const control of document.querySelectorAll("#settings [data-name]")) {
+    const { name, kind, original, default: fallback } = control.dataset;
+    let value = kind === "bool" ? (control.checked ? "true" : "false") : settingInput(control).value;
+    // A field left at its default stays unset, so .env does not fill up with defaults.
+    if (original === "" && (kind === "bool" || kind === "select")) {
+      const same = kind === "bool" ? isTrue(value) === isTrue(fallback) : value.toLowerCase() === fallback.toLowerCase();
+      if (same) value = "";
+    }
+    if (original === "" && kind === "choice" && value === fallback) value = "";
+    values[name] = value;
+  }
+  return values;
+}
+
+async function applySettings(save, showConfirmation = true) {
+  try {
+    const data = await api("/api/settings", { values: collectSettings(), save });
+    renderSettings(data.state);
+    say("settings-msg", showConfirmation ? (save ? "Saved to .env" : "Applied") : "", "ok");
+    return true;
+  } catch (error) {
+    say("settings-msg", error.message, "bad");
+    return false;
+  }
+}
+
+function fillDevices(select, devices, current) {
+  select.replaceChildren(el("option", { value: "", textContent: "Auto (one device)" }));
+  for (const device of devices) {
+    const label = device.state === "device" ? device.serial : `${device.serial} (${device.state})`;
+    select.append(el("option", { value: device.serial, textContent: label }));
+  }
+  if (current && !devices.some((device) => device.serial === current)) {
+    select.append(el("option", { value: current, textContent: `${current} (not connected)` }));
+  }
+  select.value = current || "";
+}
+
+function fillPackages(select, packages) {
+  const current = select.value;
+  const empty = select.options[0];
+  const manual = select.options[select.options.length - 1];
+  const options = packages.map((value) => el("option", { value, textContent: value }));
+  if (current && current !== CUSTOM_CHOICE && !packages.includes(current)) {
+    options.push(el("option", { value: current, textContent: `${current} (not listed)` }));
+  }
+  select.replaceChildren(empty, ...options, manual);
+  select.value = current;
+}
+
+function bindDeviceDiscovery() {
+  const select = $("field-ADB_SERIAL");
+  const refresh = $("refresh-devices");
+  const status = $("device-status");
+  const packages = $("field-APP_PACKAGE");
+  const packageStatus = $("package-status");
+  let devices = [];
+  let packageRequest = 0;
+
+  async function loadPackages() {
+    const request = ++packageRequest;
+    const device = select.value
+      ? devices.find(({ serial }) => serial === select.value)
+      : devices.length === 1 ? devices[0] : null;
+    fillPackages(packages, []);
+    if (device?.state !== "device") {
+      packageStatus.textContent = devices.some(({ state }) => state === "device")
+        ? "Select a ready device to see its apps."
+        : "Connect an Android device to see its apps.";
+      return;
+    }
+    packageStatus.textContent = "Loading installed apps…";
+    try {
+      const data = await api(`/api/packages?${new URLSearchParams({ serial: device.serial })}`);
+      if (request !== packageRequest || !packages.isConnected) return;
+      if (data.error) throw new Error(data.error);
+      fillPackages(packages, data.packages);
+      packageStatus.textContent = data.packages.length ? "" : "No installed apps found.";
+    } catch (error) {
+      if (request !== packageRequest || !packages.isConnected || locked) return;
+      packageStatus.textContent = `App list unavailable. ${error.message}`;
+    }
+  }
+
+  async function loadDevices() {
+    if (refresh.getAttribute("aria-disabled") === "true") return;
+    refresh.setAttribute("aria-disabled", "true");
+    status.className = "field-help device-status";
+    status.textContent = "Checking for devices…";
+    try {
+      const data = await api("/api/devices");
+      if (data.error) throw new Error(data.error);
+      devices = data.devices;
+      fillDevices(select, devices, select.value);
+      const ready = devices.filter((device) => device.state === "device").length;
+      status.classList.add(ready ? "ok" : "warn");
+      if (ready) status.textContent = ready === 1 ? "1 device ready" : `${ready} devices ready`;
+      else status.textContent = devices.length ? "No devices ready. Check USB debugging." : "No Android devices found.";
+    } catch (error) {
+      devices = [];
+      fillDevices(select, devices, select.value);
+      if (!locked) {
+        status.classList.add("warn");
+        status.textContent = `Device check failed. ${error.message}`;
+      }
+    } finally {
+      refresh.removeAttribute("aria-disabled");
+    }
+    if (select.isConnected && !locked) loadPackages();
+  }
+
+  refresh.addEventListener("click", loadDevices);
+  select.addEventListener("change", loadPackages);
+  loadDevices();
+}
+
+// --- Run control ----------------------------------------------------------------------------
+
+// The status shown always comes from the event stream, which is ordered. A POST's own answer
+// can arrive after a newer status event (a stop that finishes at once), so it is not applied.
+
+let startingRun = false;
+
+async function startRun(demo) {
+  startingRun = true;
+  updateButtons();
+  try {
+    if (!demo) {
+      const appPackage = $("field-APP_PACKAGE");
+      const input = settingInput(appPackage);
+      if (appPackage.required && !input.value.trim()) {
+        $("settings-tab").click();
+        say("settings-msg", "Choose a target app before starting this skill.", "bad");
+        input.focus();
+        return;
+      }
+      if (!(await applySettings(false, false))) {
+        $("settings-tab").click();
+        $("settings-tab").focus();
+        return;
+      }
+    }
+    await api(demo ? "/api/demo" : "/api/run", {});
+    if (window.matchMedia("(max-width: 760px)").matches) {
+      const monitor = $("monitor");
+      monitor.focus({ preventScroll: true });
+      monitor.scrollIntoView({ block: "start" });
+    }
+  } catch (error) {
+    if (!locked) {
+      showBanner(error.message);
+      $("banner").focus();
+    }
+  } finally {
+    startingRun = false;
+    updateButtons();
+  }
+}
+
+async function stopRun() {
+  $("stop-button").disabled = true;
+  try {
+    await api("/api/stop", {});
+  } catch (error) {
+    if (!locked) showBanner(error.message);
+    updateButtons();
+  }
+}
+
+function showBanner(text) {
+  const banner = $("banner");
+  banner.textContent = text;
+  banner.classList.remove("hidden");
+}
+
+function hideBanner() {
+  $("banner").classList.add("hidden");
+}
+
+function applyStatus(status, report, demo) {
+  const starting = status === "running" && lastStatus !== "running" && lastStatus !== "stopping";
+  if (starting) resetRunView();
+  lastStatus = status;
+
+  const pill = $("status-pill");
+  let label = { idle: "Idle", running: "Running", stopping: "Stopping…" }[status] || status;
+  let look = status;
+  if (demo && status === "running") label = "Playing demo";
+  if (status === "finished" && report) {
+    if (report.stopped) [label, look] = ["Stopped", "idle"];
+    else if (report.success) [label, look] = [demo ? "Demo complete" : "Success", "success"];
+    else [label, look] = ["Failed", "failed"];
+    const summary = $("run-report");
+    summary.textContent = report.message;
+    summary.dataset.outcome = look;
+    if (!run.lastStepNumber) $("now-step").textContent = label;
+  } else if (status === "running") {
+    hideBanner();
+  }
+  const awaitingScreen = status === "running";
+  $("demo-context").classList.toggle("hidden", !demo);
+  $("screen-empty-title").textContent = awaitingScreen
+    ? (demo ? "Loading demo" : "Waiting for a screenshot")
+    : "No screenshot yet";
+  $("screen-empty-note").textContent = awaitingScreen
+    ? (demo ? "" : "The screen will appear when the device sends its first frame.")
+    : "Run a task or try the demo.";
+  pill.textContent = label;
+  pill.dataset.status = look;
+  updateButtons();
+}
+
+function setOffline() {
+  offline = true;
+  const pill = $("status-pill");
+  pill.textContent = "Offline";
+  pill.dataset.status = "offline";
+  updateButtons();
+}
+
+function updateButtons() {
+  const busy = lastStatus === "running" || lastStatus === "stopping";
+  for (const id of ["run-button", "demo-button"]) {
+    $(id).disabled = locked || offline || busy || startingRun;
+  }
+  $("stop-button").disabled = locked || offline || lastStatus !== "running";
+  for (const id of ["save-secrets", "apply-settings", "save-settings"]) $(id).disabled = locked || offline || busy;
+}
+
+// --- Live view ------------------------------------------------------------------------------
+
+function renderShot(screen, points, alt = "Device screenshot") {
+  const shot = el("div", { class: "shot" },
+    el("img", { src: screen.image, width: screen.width, height: screen.height, alt }));
+  points.forEach(([x, y], index) => {
+    const marker = el("div", { class: index === 0 ? "marker" : "marker end" });
+    marker.style.left = `${((x + 0.5) / screen.width) * 100}%`;
+    marker.style.top = `${((y + 0.5) / screen.height) * 100}%`;
+    shot.append(marker);
+  });
+  return shot;
+}
+
+function stepThumbnail(screen, points, step) {
+  const button = el("button", {
+    type: "button", class: "shot-thumb", "aria-label": `View screenshot for step ${step}`, "aria-haspopup": "dialog",
+  }, renderShot(screen, points, ""));
+  button.addEventListener("click", () => openPreview(`Step ${step} screenshot`, screen, points));
+  return button;
+}
+
+function openPreview(title, screen, points) {
+  $("preview-heading").textContent = title;
+  const box = $("preview-screen");
+  box.replaceChildren(renderShot(screen, points));
+  $("preview").showModal();
+  fitScreen(box);
+}
+
+function showMainScreen(points) {
+  run.points = points;
+  const box = $("screen");
+  const empty = $("screen-empty");
+  empty.classList.toggle("hidden", Boolean(run.screen));
+  $("expand-screen").classList.toggle("hidden", !run.screen);
+  box.querySelector(".shot")?.remove();
+  if (run.screen) {
+    box.append(renderShot(run.screen, points));
+    fitScreen(box);
+  }
+}
+
+function fitScreen(box) {
+  const shot = box.querySelector(".shot");
+  if (!shot) return;
+  const image = shot.querySelector("img");
+  const width = Number(image.getAttribute("width"));
+  const height = Number(image.getAttribute("height"));
+  const scale = Math.min((box.clientWidth - 32) / width, (box.clientHeight - 32) / height);
+  if (scale <= 0) return;
+  shot.style.width = `${Math.floor(width * scale)}px`;
+  shot.style.height = `${Math.floor(height * scale)}px`;
+}
+
+function keepScrolledDown(container, append) {
+  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 40;
+  append();
+  if (atBottom) container.scrollTop = container.scrollHeight;
+}
+
+function resetRunView() {
+  run.screen = null;
+  run.lastStep = null;
+  run.lastStepNumber = 0;
+  run.hasResult = false;
+  stepsShown = 0;
+  $("steps").replaceChildren();
+  $("steps-count").textContent = "0";
+  $("steps-empty").classList.remove("hidden");
+  $("screen-size").textContent = "";
+  $("now-step").textContent = "Starting…";
+  $("now-action").textContent = "";
+  $("now-note").textContent = "";
+  $("run-report").textContent = "";
+  showMainScreen([]);
+}
+
+const handlers = {
+  status(message) {
+    offline = false;
+    applyStatus(message.status, message.report, message.demo);
+  },
+  screen(message) {
+    run.screen = message;
+    const device = `${message.device[0]}×${message.device[1]}`;
+    const frame = `${message.width}×${message.height}`;
+    $("screen-size").textContent = device === frame ? device : `${device} device · ${frame} model`;
+    showMainScreen([]);
+  },
+  action(message) {
+    $("now-step").textContent = `Step ${message.step} / ${message.max_steps}`;
+    $("now-action").textContent = message.action;
+    $("now-note").textContent = message.note;
+    showMainScreen(message.points);
+    if (message.step <= run.lastStepNumber) return; // replayed after a reconnect
+
+    const details = el("div", {},
+      el("div", { class: "step-title", textContent: `Step ${message.step}` }),
+      el("div", { class: "step-action mono", textContent: message.action }),
+      message.note ? el("div", { class: "step-note", textContent: message.note }) : null);
+    const thumbnail = run.screen ? stepThumbnail(run.screen, message.points, message.step) : null;
+    const item = el("li", { class: "step" }, details, thumbnail);
+    keepScrolledDown($("tab-steps"), () => $("steps").append(item));
+    run.lastStep = details;
+    run.lastStepNumber = message.step;
+    run.hasResult = false;
+    stepsShown += 1;
+    $("steps-count").textContent = String(stepsShown);
+    $("steps-empty").classList.add("hidden");
+  },
+  result(message) {
+    if (!run.lastStep || run.hasResult || message.step !== run.lastStepNumber) return;
+    run.lastStep.append(el("div", { class: `step-result ${message.is_error ? "bad" : ""}`, textContent: message.summary }));
+    run.hasResult = true;
+  },
+  log(message) {
+    const line = el("div", { class: `log-line ${message.level}` },
+      el("span", { class: "t", textContent: message.time }),
+      el("span", { class: "lvl", textContent: message.level }),
+      el("span", { class: "m", textContent: message.message }));
+    const log = $("log");
+    keepScrolledDown($("tab-log"), () => {
+      log.append(line);
+      while (log.childElementCount > 1000) log.firstElementChild.remove();
+    });
+  },
+};
+
+function connectEvents() {
+  const source = new EventSource("/api/events");
+  source.onopen = () => {
+    // The server replays its status, recent log and latest step on every connection.
+    $("log").replaceChildren();
+  };
+  source.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    const handler = handlers[message.kind];
+    if (handler) handler(message);
+  };
+  source.onerror = () => {
+    setOffline();
+    if (source.readyState === EventSource.CLOSED) {
+      // The browser gave up (the panel restarted with a new link, or it is down): check why.
+      setTimeout(async () => {
+        try {
+          await api("/api/state");
+          connectEvents();
+        } catch {
+          if (!locked) setTimeout(connectEvents, 3000);
+        }
+      }, 1000);
+    }
+  };
+}
+
+async function refreshState() {
+  const state = await api("/api/state");
+  $("version").textContent = `v${state.version}`;
+  renderSecrets(state);
+  renderSettings(state);
+  applyStatus(state.status, state.report, state.demo);
+  return state;
+}
+
+// --- Start ----------------------------------------------------------------------------------
+
+function bindTabs(group) {
+  const tabs = [...group.querySelectorAll('[role="tab"]')];
+  function select(index) {
+    tabs.forEach((tab, position) => {
+      const active = position === index;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).classList.toggle("hidden", !active);
+    });
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => select(index));
+    tab.addEventListener("keydown", (event) => {
+      const target = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      select(target);
+      tabs[target].focus();
+    });
+  });
+}
+
+function init() {
+  bindThemeToggle();
+  $("save-secrets").addEventListener("click", saveSecrets);
+  $("apply-settings").addEventListener("click", () => applySettings(false));
+  $("save-settings").addEventListener("click", () => applySettings(true));
+  $("run-button").addEventListener("click", () => startRun(false));
+  $("demo-button").addEventListener("click", () => startRun(true));
+  $("stop-button").addEventListener("click", stopRun);
+  $("expand-screen").addEventListener("click", () => {
+    if (run.screen) openPreview("Device screenshot", run.screen, run.points);
+  });
+  $("close-preview").addEventListener("click", () => $("preview").close());
+  $("preview").addEventListener("close", () => $("preview-screen").replaceChildren());
+  $("locked").addEventListener("cancel", (event) => event.preventDefault());
+  document.querySelectorAll("[data-tabs]").forEach(bindTabs);
+  const topbar = document.querySelector(".topbar");
+  const resize = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target === topbar) {
+        document.documentElement.style.setProperty("--header-offset", `${topbar.offsetHeight + 12}px`);
+      } else {
+        fitScreen(target);
+      }
+    }
+  });
+  resize.observe(topbar);
+  resize.observe($("screen"));
+  resize.observe($("preview-screen"));
+
+  refreshState()
+    .then((state) => {
+      $("remember").checked = state.keyring.available && state.secrets.some((secret) => secret.remembered);
+      connectEvents();
+    })
+    .catch((error) => {
+      if (!locked) showBanner(error.message);
+    });
+}
+
+document.addEventListener("DOMContentLoaded", init);

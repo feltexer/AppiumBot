@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 
+from vision_android_agent.config import SENSITIVE_ENV
 from vision_android_agent.screen import ScreenFrame, encode_frame
 
 log = logging.getLogger(__name__)
@@ -14,10 +16,20 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _FOCUS_RE = re.compile(r"\s([A-Za-z][\w.]*)/[\w.$]+")
 _KEYCODE_RE = re.compile(r"KEYCODE_[A-Z0-9_]+")
+_PACKAGE_RE = re.compile(r"package:([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)")
 
 
 class AdbError(RuntimeError):
     pass
+
+
+def child_environment() -> dict[str, str]:
+    """The environment for adb, without the secrets.
+
+    The adb client may start the adb server, a daemon that outlives the run and would keep a
+    copy of every variable it inherits.
+    """
+    return {name: value for name, value in os.environ.items() if name not in SENSITIVE_ENV}
 
 
 def quote_for_input_text(text: str) -> str:
@@ -43,19 +55,29 @@ class AdbEngine:
     def __init__(
         self, adb_path: str = "adb", serial: str | None = None, timeout: float = 20.0
     ) -> None:
+        self._adb_path = adb_path
         self._base = [adb_path, *(["-s", serial] if serial else [])]
         self._timeout = timeout
 
-    async def _run(self, *args: str, stdin: bytes | None = None, sensitive: bool = False) -> bytes:
+    async def _run(
+        self,
+        *args: str,
+        stdin: bytes | None = None,
+        sensitive: bool = False,
+        scoped: bool = True,
+    ) -> bytes:
+        """Run one adb command. scoped=False leaves out `-s SERIAL` (host commands)."""
         # An argument list, never a host shell: nothing can be injected, and no secret ends up
         # in a command line that other processes can read.
+        base = self._base if scoped else [self._adb_path]
         try:
             proc = await asyncio.create_subprocess_exec(
-                *self._base,
+                *base,
                 *args,
                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=child_environment(),
             )
         except FileNotFoundError as exc:
             raise AdbError(f"adb executable not found: {self._base[0]!r}") from exc
@@ -75,6 +97,24 @@ class AdbEngine:
     async def _shell(self, command: str) -> str:
         out = await self._run("shell", command)
         return out.decode(errors="replace").strip()
+
+    async def devices(self) -> list[tuple[str, str]]:
+        """(serial, state) of every device `adb devices` lists, whatever the serial setting."""
+        out = (await self._run("devices", scoped=False)).decode(errors="replace")
+        found = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and not line.startswith(("List of", "*")):
+                found.append((parts[0], parts[1]))
+        return found
+
+    async def installed_packages(self) -> list[str]:
+        output = await self._shell("pm list packages")
+        return sorted({
+            match.group(1)
+            for line in output.splitlines()
+            if (match := _PACKAGE_RE.fullmatch(line.strip()))
+        })
 
     async def ensure_device(self) -> None:
         state = (await self._run("get-state")).decode().strip()

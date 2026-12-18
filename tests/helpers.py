@@ -51,7 +51,17 @@ class FakeDevice:
     def __init__(self, width: int = 1080, height: int = 2400) -> None:
         self.foreground: str | None = "com.example.app"
         self.calls: list[tuple[Any, ...]] = []
+        self.show_password: str | None = "1"
         self._png = blank_png(width, height)
+
+    async def ensure_device(self) -> None:
+        pass
+
+    async def get_show_password(self) -> str:
+        return str(self.show_password)
+
+    async def set_show_password(self, value: str | None) -> None:
+        self.show_password = value
 
     async def capture_screen_base64(self, max_edge: int = 1568) -> ScreenFrame:
         return encode_frame(self._png, max_edge)

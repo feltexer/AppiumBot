@@ -12,7 +12,14 @@ from tests.helpers import LOGIN, PASSWORD, FakeDevice
 from vision_android_agent.agent import AgentTurn, ToolCall
 from vision_android_agent.config import Settings
 from vision_android_agent.guard import SecretGuard
-from vision_android_agent.orchestrator import Orchestrator, RunOutcome
+from vision_android_agent.orchestrator import (
+    ActionEvent,
+    Orchestrator,
+    ResultEvent,
+    RunEvent,
+    RunOutcome,
+    ScreenEvent,
+)
 from vision_android_agent.screen import ScreenFrame
 
 _ids = itertools.count(1)
@@ -43,11 +50,14 @@ class ScriptedAgent:
 
 
 async def run(
-    device: FakeDevice, settings: Settings, *turns: AgentTurn
+    device: FakeDevice,
+    settings: Settings,
+    *turns: AgentTurn,
+    on_event: Callable[[RunEvent], None] | None = None,
 ) -> tuple[RunOutcome, ScriptedAgent]:
     agent = ScriptedAgent(*turns)
     guard = SecretGuard(device, settings.app_package)
-    orchestrator = Orchestrator(settings, device, agent, guard)
+    orchestrator = Orchestrator(settings, device, agent, guard, on_event)  # type: ignore[arg-type]
     return await orchestrator.run(), agent
 
 
@@ -215,3 +225,54 @@ async def test_the_step_limit_ends_the_run(
     outcome, _ = await run(device, make_settings(max_steps=2), *turns)
 
     assert outcome == RunOutcome(False, 2, "step limit (2) reached")
+
+
+async def test_events_follow_the_run_without_a_secret(
+    device: FakeDevice, make_settings: SettingsFactory, secrets: None
+) -> None:
+    events: list[RunEvent] = []
+
+    await run(
+        device,
+        make_settings(),
+        AgentTurn("tool_use", ToolCall("toolu_a", "tap_coordinates", {"x": 353, "y": 784}), "Tap."),
+        call("swipe", x1=352, y1=1200, x2=352, y2=400),
+        call("type_text", text=PASSWORD),  # a leak: refused, and redacted in the events
+        call("finish_task"),
+        on_event=events.append,
+    )
+
+    kinds = [type(event).__name__ for event in events]
+    assert kinds == [
+        "ScreenEvent",
+        *["ActionEvent", "ResultEvent", "ScreenEvent"] * 3,
+        "ActionEvent",
+    ]
+    screen = events[0]
+    assert isinstance(screen, ScreenEvent)
+    assert (screen.frame.width, screen.frame.height) == (705, 1568)
+    tap, swipe = events[1], events[4]
+    assert tap == ActionEvent(1, 30, "tap_coordinates(x=353, y=784)", ((353, 784),), "Tap.")
+    assert isinstance(swipe, ActionEvent)
+    assert swipe.points == ((352, 1200), (352, 400))
+    leak = events[8]
+    assert isinstance(leak, ResultEvent) and leak.is_error
+    assert PASSWORD not in repr(events)
+
+
+async def test_a_failing_listener_does_not_stop_the_run(
+    device: FakeDevice, make_settings: SettingsFactory
+) -> None:
+    def broken(event: RunEvent) -> None:
+        raise RuntimeError("viewer crashed")
+
+    outcome, _ = await run(
+        device,
+        make_settings(),
+        call("press_key", key="BACK"),
+        call("finish_task"),
+        on_event=broken,
+    )
+
+    assert outcome.success
+    assert device.calls == [("keys", "KEYCODE_BACK")]

@@ -1,0 +1,264 @@
+"""Exercise the local control panel with Playwright and a scripted Android run."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import socket
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from playwright.async_api import Page, async_playwright, expect
+
+from vision_android_agent.config import Settings
+from vision_android_agent.orchestrator import ActionEvent, EventSink, ResultEvent, ScreenEvent
+from vision_android_agent.panel import FIELD_BY_NAME, HOST, PANEL_SECRETS, PanelState, create_app
+from vision_android_agent.runner import EXIT_SUCCESS, RunReport
+from vision_android_agent.screen import encode_frame
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def make_state(env_file: Path, finish: asyncio.Event) -> PanelState:
+    # The script lives outside the tests package. Reuse its in-memory fixture and frame.
+    sys.path.insert(0, str(REPO_ROOT))
+    from tests.helpers import blank_png
+    from tests.test_panel import MemoryStore
+
+    frame = encode_frame(blank_png(320, 640), 640)
+
+    async def devices(_settings: Settings) -> list[tuple[str, str]]:
+        return [("playwright-device", "device"), ("other-device", "device")]
+
+    async def packages(_settings: Settings, serial: str) -> list[str]:
+        if serial == "playwright-device":
+            return ["com.android.settings", "com.example.shop"]
+        return ["com.example.other"]
+
+    async def runner(settings: Settings, sink: EventSink) -> RunReport:
+        sink(ScreenEvent(frame))
+        sink(
+            ActionEvent(
+                1, settings.max_steps, "tap_coordinates(x=120, y=195)", ((120, 195),), "Demo tap"
+            )
+        )
+        sink(ResultEvent(1, "Tapped (120, 195)", False))
+        await finish.wait()
+        return RunReport(EXIT_SUCCESS, "Demo run completed")
+
+    state = PanelState(
+        env_file=env_file,
+        store=MemoryStore(),
+        runner=runner,
+        list_devices=devices,
+        list_packages=packages,
+    )
+    state.values["TASK_SKILL"] = "search"
+    state.values["TASK_GOAL"] = "Search Android Settings for font size."
+    state.values["BOT_MODEL"] = "my-pinned-claude-model"
+    return state
+
+
+async def check_demo(page: Page, *, stop: bool, screenshots: Path | None) -> None:
+    demo = page.get_by_role("button", name="Try demo")
+    status = page.locator("#status-pill")
+    screen = page.get_by_role("region", name="Device screen")
+    await demo.click()
+    await expect(status).to_have_text("Playing demo")
+    await expect(screen.get_by_text("Scripted replay", exact=False)).to_be_visible()
+    await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
+        "naturalWidth", 432
+    )
+    await expect(screen.locator(".marker")).to_be_visible()
+    if screenshots is not None and not stop:
+        await page.screenshot(path=screenshots / "demo-1-tap.png", animations="disabled")
+    if stop:
+        await page.get_by_role("button", name="Stop", exact=True).click()
+        await expect(status).to_have_text("Stopped")
+    else:
+        await expect(page.get_by_text("Typed 9 characters.", exact=True)).to_be_visible()
+        if screenshots is not None:
+            await page.screenshot(path=screenshots / "demo-2-text.png", animations="disabled")
+        await expect(status).to_have_text("Demo complete")
+        await expect(page.locator("#steps-count")).to_have_text("3")
+        await expect(page.locator("#run-report")).to_contain_text("3 steps (8.3 s on Android 16)")
+        if screenshots is not None:
+            await page.screenshot(path=screenshots / "demo-3-result.png", animations="disabled")
+            await screen.get_by_role("button", name="Expand", exact=True).click()
+            await expect(page.get_by_role("dialog", name="Device screenshot")).to_be_visible()
+            await page.screenshot(path=screenshots / "demo-4-expanded.png", animations="disabled")
+            await page.keyboard.press("Escape")
+    await expect(demo).to_be_enabled()
+
+
+async def check_panel(
+    page: Page,
+    origin: str,
+    token: str,
+    finish: asyncio.Event,
+    *,
+    stop: bool,
+    screenshots: Path | None,
+) -> None:
+    page_errors: list[str] = []
+    page.on("pageerror", lambda error: page_errors.append(error.message))
+    await page.goto(f"{origin}/?token={token}")
+    await expect(page).to_have_url(f"{origin}/")
+    await check_demo(page, stop=stop, screenshots=screenshots)
+
+    skill = page.get_by_label("Skill", exact=True)
+    await expect(skill).to_be_visible()
+    device = page.get_by_role("combobox", name="Device", exact=True)
+    package = page.get_by_role("combobox", name="Target app", exact=True)
+    model = page.get_by_role("combobox", name="Model", exact=True)
+    model_id = page.get_by_role("textbox", name="Claude model ID", exact=True)
+    if not stop:
+        await expect(model_id).to_have_value("my-pinned-claude-model")
+    await model.select_option(label="Claude Sonnet 5.5 (default)")
+    await expect(model_id).to_be_hidden()
+    await model.press("ArrowDown")
+    await expect(model).to_have_value("claude-haiku-5-5")
+    await model.select_option(label="Enter a model ID…")
+    await model_id.fill("my-other-claude-model")
+    await page.get_by_role("button", name="Save to .env").click()
+    await expect(page.locator("#settings-msg")).to_have_text("Saved to .env")
+    await expect(model_id).to_have_value("my-other-claude-model")
+    await page.reload()
+    await expect(model_id).to_have_value("my-other-claude-model")
+    await model.select_option(label="Claude Sonnet 5.5 (default)")
+    await expect(model_id).to_be_hidden()
+
+    await page.get_by_text("Advanced settings", exact=True).click()
+    adb = page.get_by_role("combobox", name="ADB executable", exact=True)
+    await expect(adb).to_have_value("adb")
+    await adb.select_option(label="Use a custom path…")
+    await expect(page.get_by_role("textbox", name="ADB executable path")).to_be_focused()
+    await adb.select_option(label="Find adb on PATH (default)")
+    await page.get_by_text("Advanced settings", exact=True).click()
+
+    await expect(page.get_by_role("option", name="playwright-device")).to_have_count(1)
+    await device.select_option("")
+    await expect(page.locator("#package-status")).to_have_text(
+        "Select a ready device to see its apps."
+    )
+    await package.select_option("")
+    await skill.select_option("login")
+    await expect(package).to_have_attribute("required")
+    await page.get_by_role("button", name="Run", exact=True).click()
+    await expect(package).to_be_focused()
+
+    await device.select_option("playwright-device")
+    await package.select_option("com.android.settings")
+    await device.select_option("other-device")
+    await expect(package.locator("option", has_text="com.example.other")).to_have_count(1)
+    await expect(package.locator("option", has_text="com.example.shop")).to_have_count(0)
+    await expect(package).to_have_value("com.android.settings")
+    await page.get_by_role("button", name="Refresh devices").click()
+    await expect(package.locator("option", has_text="com.example.other")).to_have_count(1)
+    await package.select_option(label="Enter a package ID…")
+    await expect(page.get_by_role("textbox", name="Android package ID")).to_be_focused()
+    await page.get_by_role("button", name="Run", exact=True).click()
+    await expect(page.get_by_role("textbox", name="Android package ID")).to_be_focused()
+    await page.get_by_role("textbox", name="Android package ID").fill("com.example.manual")
+    await page.get_by_role("button", name="Apply", exact=True).click()
+    await expect(page.locator("#settings-msg")).to_have_text("Applied")
+    await expect(package).to_have_value("com.example.manual")
+    await package.select_option("com.example.other")
+    if screenshots is not None:
+        await page.evaluate("window.scrollTo(0, 0)")
+        name = "choices-narrow.png" if stop else "choices-desktop.png"
+        await page.screenshot(path=screenshots / name)
+    await skill.select_option("search")
+    await expect(package).not_to_have_attribute("required")
+    await page.locator("#field-TASK_GOAL").fill("Search for blue shoes")
+    await page.get_by_role("button", name="Apply", exact=True).click()
+    await expect(page.locator("#settings-msg")).to_have_text("Applied")
+    await expect(skill).to_have_value("search")
+
+    await page.get_by_role("button", name="Run", exact=True).click()
+    status = page.locator("#status-pill")
+    await expect(status).to_have_text("Running")
+    await expect(page.locator("#demo-context")).to_be_hidden()
+    await expect(page.get_by_text("Tapped (120, 195)", exact=True)).to_be_visible()
+    screen = page.get_by_role("region", name="Device screen")
+    await expect(screen.get_by_role("img", name="Device screenshot")).to_have_js_property(
+        "naturalWidth", 320
+    )
+    await expect(screen.locator(".marker")).to_be_visible()
+
+    if stop:
+        await page.get_by_role("button", name="Stop", exact=True).click()
+    else:
+        finish.set()
+    await expect(status).to_have_text("Stopped" if stop else "Success")
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+        "The panel overflows the viewport horizontally"
+    )
+    assert not page_errors, f"Uncaught browser errors: {page_errors}"
+
+
+async def smoke(
+    listener: socket.socket, env_file: Path, channel: str | None, screenshots: Path | None
+) -> None:
+    finish = asyncio.Event()
+    state = make_state(env_file, finish)
+    port = listener.getsockname()[1]
+    origin = f"http://{HOST}:{port}"
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(state, port),
+            access_log=False,
+            log_level="warning",
+            timeout_graceful_shutdown=2,
+        )
+    )
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(channel=channel)
+        server_task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            for width, height, scheme in ((1440, 900, "dark"), (390, 844, "light")):
+                finish.clear()
+                context = await browser.new_context(
+                    viewport={"width": width, "height": height}, color_scheme=scheme
+                )
+                try:
+                    page = await context.new_page()
+                    page.set_default_timeout(8_000)
+                    await check_panel(
+                        page, origin, state.token, finish, stop=width == 390,
+                        screenshots=screenshots,
+                    )
+                    if screenshots is not None:
+                        await page.screenshot(path=screenshots / f"panel-{width}-{scheme}.png")
+                    print(f"PASS {width}x{height} {scheme}", flush=True)
+                finally:
+                    await context.close()
+        finally:
+            server.should_exit = True
+            await browser.close()
+            await server_task
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--channel", choices=("chrome", "msedge"), help="Use an installed browser.")
+    parser.add_argument("--screenshots", type=Path, help="Save desktop and narrow viewport PNGs.")
+    args = parser.parse_args()
+    if args.screenshots is not None:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+
+    for name in (*FIELD_BY_NAME, *PANEL_SECRETS):
+        os.environ.pop(name, None)
+    with (
+        TemporaryDirectory(prefix="appiumbot-panel-") as directory,
+        socket.create_server((HOST, 0)) as listener,
+    ):
+        asyncio.run(smoke(listener, Path(directory) / ".env", args.channel, args.screenshots))
+
+
+if __name__ == "__main__":
+    main()
